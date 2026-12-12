@@ -115,7 +115,7 @@ belt-and-braces.
 `authorize` (`src/auth.rs:300-311`) requires the user to hold the **exact**
 required role via `user.has_role(required)`. **Roles are NOT hierarchical** —
 Admin does not imply Operator does not imply Viewer. A bootstrap admin is
-therefore granted all three roles explicitly (`src/main.rs:171`). Mapping
+therefore granted all three roles explicitly. Mapping
 (`src/routes.rs::route_table`, lines 37-124):
 
 - **Reads → Viewer**: `/api/board`, `/api/tasks/:id`, `/api/plugins`, plus
@@ -140,44 +140,43 @@ mis-gated route panics the server at boot.
 
 ## Other controls (hardening)
 
-All in `src/main.rs` unless noted.
+All in `src/server.rs` unless noted.
 
-- **Loopback-only transport guard** (lines 105-117). A non-loopback bind over
-  plain HTTP is refused unless `--insecure-allow-remote-http` is passed.
-  `is_loopback` covers `127.0.0.0/8` and `::1` (lines 249-254).
-- **Exact-origin CORS** (`build_cors`, lines 259-284). `AllowOrigin::list` only —
-  never `Any` and never request-mirroring. With no `--cors-origin`, cross-origin
+- **Loopback-only transport guard** (`Dashboard::open`). A non-loopback bind over
+  plain HTTP is refused unless `insecure_allow_remote_http` is set.
+  `is_loopback` covers `127.0.0.0/8` and `::1`.
+- **Exact-origin CORS** (`build_cors`). `AllowOrigin::list` only —
+  never `Any` and never request-mirroring. With no `cors_origins`, cross-origin
   access is denied; `allow_credentials(true)` is set **only** alongside an
   explicit origin list.
 - **Per-IP rate limit on `/login` + `/enroll`** before any expensive work. The
   limiter check happens at the top of `enforce_inner` (`src/auth.rs:113-121`),
   i.e. **before body buffering, signature verify, and argon2**. Token bucket: 5
-  burst, 1 token/sec/IP (`src/main.rs:193`, `src/state.rs:176-218`).
+  burst, 1 token/sec/IP (`RateLimiter` in `src/state.rs`).
 - **argon2 concurrency semaphore** (`src/routes.rs:239`) caps concurrent password
-  verifications at the CPU count (`src/main.rs:191`, `num_cpus`), and argon2 runs
+  verifications at the CPU count (`num_cpus`), and argon2 runs
   on a blocking thread (`spawn_blocking`, `src/routes.rs:245-246`) so it cannot
   stall the reactor.
-- **64 KiB body limit** — `RequestBodyLimitLayer` (`src/main.rs:211`) plus the
+- **64 KiB body limit** — `RequestBodyLimitLayer` plus the
   same `MAX_BODY_BYTES` bound on the in-middleware `to_bytes` buffering used for
   the signed body (`src/auth.rs:148`, `src/state.rs:43`).
-- **Mandatory 0600 audit file, fail-closed** (`src/main.rs:126-131`). The server
-  refuses to start if `--audit-file` cannot be opened. A `self_check` runs after.
+- **Mandatory 0600 audit file, fail-closed**. The server
+  refuses to start if the audit file cannot be opened. A `self_check` runs after.
 - **Audit anchor in the persistence store, fail-closed.** A signed high-water
   mark (entry count + chain head) is kept in `store.db` under the
   `audit_anchor` collection and advanced after every audit entry
   (`SecurityModule::with_audit_anchor` over `PersistenceAuditAnchor`). At startup
   an audit file **shorter than its anchor** — i.e. with its newest entries
   dropped — is refused, as is a forged anchor or an unreadable store. A
-  non-empty audit file with **no** anchor is also refused unless
-  `--audit-anchor-enroll` is passed (one-time adoption). `GET /api/audit`
+  non-empty audit file with **no** anchor is also refused until
+  `--audit-anchor-enroll` has been run (one-time adoption). `GET /api/audit`
   reports the live check as `anchor_verified`.
-- **Session key file generated 0600 with `O_EXCL`** (`load_or_create_key`,
-  `src/main.rs:288-325`): `create_new(true)` (O_EXCL), `mode(0o600)`, then a
+- **Session key file generated 0600 with `O_EXCL`** (`load_or_create_key`): `create_new(true)` (O_EXCL), `mode(0o600)`, then a
   defensive `set_permissions(0o600)` against a permissive umask. An all-zero or
   wrong-length key file is rejected.
 - **Constant-time MAC** — stamp verification uses the core `SecurityModule`'s
   constant-time `is_valid`; the API never byte-compares MACs itself.
-- **Security response headers on every response** (`src/main.rs:217-231`, set
+- **Security response headers on every response** (set
   `overriding` so handlers cannot weaken them): `Content-Security-Policy`
   (`default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none';
   frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`,
@@ -192,9 +191,16 @@ All in `src/main.rs` unless noted.
   (`src/routes.rs:400-425`); parser/validator detail is audited server-side but
   never echoed to the client.
 
+### What the host lends it
+
+The dashboard runs as a plugin of `wyrtloom serve` ([design and review](https://github.com/codepilots/wyrtloom/blob/main/docs/runtime.md)). It is given the
+board, a **read-only** view of the call log and the config path. It is never given an LLM provider
+or key: `POST /api/tasks/:id/execute` (Operator) only records a run request on the board. It does
+share the host's process, so this is a boundary in the code, not between processes.
+
 ### Provisioning
 
-Two one-shot subcommands perform their action and exit (`src/main.rs:151-180`):
+Two one-shot subcommands perform their action and exit:
 
 - **`--issue-bootstrap-key`** — issues a **single-use** enrollment key, prints it
   to stdout **once**, and only its hash is stored by the scheme. Give it to one
@@ -235,8 +241,8 @@ Two one-shot subcommands perform their action and exit (`src/main.rs:151-180`):
 - **Loopback is NOT an authentication boundary.** Any local process can connect
   to the loopback socket (and a browser SSRF/CSRF pivot can too). Auth applies to
   **every** endpoint regardless of bind address; the transport guard
-  (`--insecure-allow-remote-http`) is only a deployment safety rail
-  (`src/state.rs:3-9`, `src/main.rs:9-11`).
+  (`insecure_allow_remote_http`) is only a deployment safety rail
+  (`src/state.rs`).
 - **Single-instance / single-writer assumption.** The client-auth **nonce replay
   cache** and the **enroll/bootstrap lock** are **process-local**
   (`src/state.rs:57-63`, `src/auth.rs:220-224`). A nonce replayed against a
@@ -245,12 +251,12 @@ Two one-shot subcommands perform their action and exit (`src/main.rs:151-180`):
   HA needs the replay cache and bootstrap state moved into shared store state
   behind a compare-and-set (atomic insert-if-absent).
 - **One key file is the root of trust for BOTH session signing and audit
-  anchoring.** The same `--session-key-file` keys the session stamps and anchors
-  the audit hash-chain (`src/main.rs:120-128`). Its compromise lets an attacker
+  anchoring.** The same `session_key_file` keys the session stamps and anchors
+  the audit hash-chain. Its compromise lets an attacker
   forge sessions **and** rewrite the audit log. Protect this file (0600, restricted
   host, backups treated as secrets).
 - **`$WYRTLOOM_ADMIN_PASSWORD` lives in the provisioning process env.** It is read
-  by `--create-admin` (`src/main.rs:164`). Set it **inline** for the one-shot
+  by `--create-admin`. Set it **inline** for the one-shot
   invocation; do not `export` it into a long-lived shell or shared environment.
 - **Browser clients cannot hold a signing key like native clients can.** A web
   SPA must use a **non-extractable WebCrypto** P-256 key and **low-s normalize**
@@ -263,9 +269,9 @@ Two one-shot subcommands perform their action and exit (`src/main.rs:151-180`):
   restore an older genuine anchor record next to a matching truncated log, and
   deleting both files looks like a fresh install. An off-host anchor store would
   close that; none exists yet.
-- **`--audit-anchor-enroll` must not be left on.** With it, a deleted anchor is
-  silently re-created from whatever the log now holds. Use it for the one start
-  that adopts anchoring on an existing audit file, then remove it.
+- **`--audit-anchor-enroll` trusts the log as it stands.** It is a one-time action of the
+  provisioning binary, not a setting, so it cannot be left on. Use it only to adopt anchoring on
+  an existing audit file: a missing anchor is also what an attacker who deleted it would leave.
 - **Deleting or rotating the audit file now stops the server starting**, by
   design: the store still records the old length. There is no rotation command;
   retiring a log means deliberately removing the `dashboard-api` record from the
@@ -276,14 +282,14 @@ Two one-shot subcommands perform their action and exit (`src/main.rs:151-180`):
 ## Operational requirements
 
 - **Run a single instance only.** See the single-writer gotcha above.
-- **Provide `--audit-file`.** The server fails closed without a writable audit
+- **Keep the audit file.** The server fails closed without a writable audit
   file. Keep it `0600` and on durable storage.
-- **Protect `--session-key-file` (0600).** It is the root of trust for sessions
+- **Protect `session_key_file` (0600).** It is the root of trust for sessions
   and audit; back it up as a secret. It is auto-generated `0600`/`O_EXCL` if
   missing and must be reused across restarts for sessions and the chain to survive.
 - **Terminate TLS in front; keep the bind on loopback.** Only use
-  `--insecure-allow-remote-http` if you fully understand it exposes plain HTTP.
-- **Set exact `--cors-origin` values** for any cross-origin SPA; omit entirely to
+  `insecure_allow_remote_http` if you fully understand it exposes plain HTTP.
+- **Set exact `cors_origins` values** for any cross-origin SPA; omit entirely to
   deny cross-origin access. Never expect `Any`/mirror behaviour.
 - **Provision out-of-band:** issue a single-use bootstrap key
   (`--issue-bootstrap-key`, printed once) for the first client enrollment, and

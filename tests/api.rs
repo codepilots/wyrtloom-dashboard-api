@@ -16,12 +16,14 @@ use tower::ServiceExt;
 
 use wyrtloom_clientauth_tofu::TofuClientAuth;
 use wyrtloom_core::client_auth::{canonical_request as canonicalize, ClientAuthScheme, EnrollmentRequest};
-use wyrtloom_core::kanban::KanbanBoard;
+use wyrtloom_core::frontend::ReadOnlyLog;
+use wyrtloom_core::kanban::{KanbanBoard, NewTask, TaskState};
 use wyrtloom_core::persistence::PersistenceProvider;
 use wyrtloom_core::security::{SecurityModule, SecurityPolicy};
 use wyrtloom_core::users::{NewUser, Role, UserDirectory};
 
 use plugin_kanban_sqlite::SqliteKanbanBoard;
+use plugin_logger_sqlite::SqliteCallLogger;
 use wyrtloom_store_sqlite::SqliteStore;
 use wyrtloom_users::UserStore;
 
@@ -51,11 +53,8 @@ fn build_state() -> (AppState, Arc<SecurityModule>) {
         users,
         clients,
         board,
-        provider: None,
-        profile: wyrtloom_core::profile::TaskProfile::default_v01(),
-        exec_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+        calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
         security: security.clone(),
-        logger: None,
         auth_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
         // Generous limiter so functional tests are not throttled.
         rate_limiter: Arc::new(RateLimiter::new(1000.0, 1000.0)),
@@ -473,5 +472,44 @@ async fn verified_request_produces_audit_entry_and_chain_verifies() {
     assert!(
         h.security.verify_chain().is_ok(),
         "audit hash-chain must verify after a real request"
+    );
+}
+
+// ── Running a task: a request to the core, never a run in this process ────────
+
+#[tokio::test]
+async fn execute_queues_the_task_and_does_not_run_it() {
+    let h = Harness::new();
+    h.create_user("op", "pw-operator-1", vec![Role::Operator]);
+    let user = h.state.inner.users.authenticate("op", "pw-operator-1").unwrap();
+    let token = h.mint_token(&user.id, vec![Role::Operator], state::now_unix() + 600, "n-exec");
+    let board = h.state.inner.board.clone();
+    let new = |title: &str, depends_on| {
+        board.create(NewTask { title: title.into(), actor: "a".into(), depends_on }).unwrap()
+    };
+    let post = |id: uuid::Uuid, body: &'static [u8]| {
+        h.signed_request("POST", &format!("/api/tasks/{id}/execute"), body, Some(&token))
+    };
+
+    let id = new("t", vec![]);
+    let (status, body) = body_json(h.router(), post(id, br#"{"prompt":"do it"}"#)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body["status"], "queued");
+    let task = board.next_run().unwrap().expect("queued for the worker");
+    assert_eq!((task.id, task.state), (id, TaskState::Ready));
+    assert_eq!(task.prompt.as_deref(), Some("do it"));
+    assert_eq!(task.history.last().unwrap().actor, format!("human:{}", user.id));
+
+    // A blank prompt means "use the title".
+    assert_eq!(status_of(h.router(), post(id, br#"{"prompt":"  "}"#)).await, StatusCode::ACCEPTED);
+    assert_eq!(board.get(id).unwrap().prompt, None);
+
+    board.transition(id, TaskState::Running, "agent".into(), None).unwrap();
+    assert_eq!(status_of(h.router(), post(id, b"{}")).await, StatusCode::CONFLICT);
+    let waiting = new("waiting", vec![id]);
+    assert_eq!(status_of(h.router(), post(waiting, b"{}")).await, StatusCode::CONFLICT);
+    assert_eq!(
+        status_of(h.router(), post(uuid::Uuid::new_v4(), b"{}")).await,
+        StatusCode::NOT_FOUND
     );
 }

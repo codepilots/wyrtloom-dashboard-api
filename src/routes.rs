@@ -12,19 +12,17 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put, MethodRouter};
 use axum::{Extension, Json, Router};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use wyrtloom_core::client_auth::EnrollmentRequest;
-use wyrtloom_core::kanban::{BlockReason, BlockedBy, NewTask, TaskQuery, TaskState};
+use wyrtloom_core::kanban::{BlockReason, BlockedBy, KanbanError, NewTask, TaskQuery, TaskState};
 use wyrtloom_core::users::Role;
 
 use crate::auth::{enforce, AuthContext, RequiredAuth};
 use crate::session::{self, SessionPayload};
 use crate::state::{now_unix, AppState, SESSION_TTL_SECS};
-use crate::state;
 
 /// One row of the route table: method, path, required auth, and the bare
 /// handler wrapped as a `MethodRouter`.
@@ -213,7 +211,7 @@ pub struct BlockBody {
     pub reason: String,
 }
 
-/// Optional override for the user prompt when executing a task. When omitted,
+/// Optional override for the user prompt when running a task. When omitted,
 /// the task's own title is used as the prompt.
 #[derive(Deserialize)]
 pub struct ExecuteTaskBody {
@@ -402,95 +400,28 @@ async fn block_task(
     }
 }
 
-/// Execute an existing task with the configured LLM provider (Path B wiring:
-/// the dashboard becomes the front door for task execution, not just CRUD).
-///
-/// The task must already exist on the shared board; execution claims it, runs
-/// it through `Pipeline::execute` (parse → plan → execute → verify) against the
-/// configured provider, and transitions it to Done / Blocked / Stopped.
-///
-/// The provider call and kanban writes are synchronous and potentially slow, so
-/// the whole run is offloaded onto the blocking pool (`spawn_blocking`); a
-/// semaphore caps how many run concurrently.
+/// Ask the core to run a task. This records the request on the board and returns
+/// at once; the host's worker runs it, and its progress, result or block reason
+/// then appear on the task.
 async fn execute_task(
     State(state): State<AppState>,
     Path(id): Path<uuid::Uuid>,
+    Extension(ctx): Extension<AuthContext>,
     Json(body): Json<ExecuteTaskBody>,
 ) -> Response {
-    // Execution requires a configured provider — fail closed, no fallback.
-    let provider = match &state.inner.provider {
-        Some(p) => p.clone(),
-        None => return err(StatusCode::SERVICE_UNAVAILABLE, "no LLM provider configured"),
-    };
-    // Look up the task so we know its title (used as the default prompt) and
-    // confirm it exists before claiming anything.
-    let title = match state.inner.board.get(id) {
-        Ok(task) => task.title,
-        Err(_) => return err(StatusCode::NOT_FOUND, "task not found"),
-    };
-    let prompt = body.prompt.unwrap_or_else(|| title.clone());
-
-    // The pipeline needs a call logger; run executions only when one is
-    // configured (the audit-less CRUD paths still work without it).
-    let logger = match &state.inner.logger {
-        Some(l) => l.clone(),
-        None => return err(StatusCode::SERVICE_UNAVAILABLE, "no call logger configured"),
-    };
-
-    let permit = match state.inner.exec_semaphore.clone().acquire_owned().await {
-        Ok(p) => p,
-        Err(_) => return err(StatusCode::SERVICE_UNAVAILABLE, "execution capacity exhausted"),
-    };
-
-    // Clone the pieces the blocking closure needs; move `title`+`prompt` in so
-    // the closure is 'static.
-    let board = state.inner.board.clone();
-    let escalation = Arc::new(state::HeadlessEscalation);
-    let profile = state.inner.profile.clone();
-    let agent_id: String = "agent:wyrtloom-api".into();
-
-    let result = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let pipeline = wyrtloom_core::pipeline::Pipeline {
-            kanban: board,
-            provider,
-            logger,
-            escalation,
-            profile,
-            agent_id,
-        };
-        pipeline.execute(id, &title, &prompt)
-    })
-    .await;
-
-    match result {
-        Ok(outcome) => json_outcome(id, outcome),
-        Err(e) => {
-            eprintln!("[execute] task {id} execution task panicked: {e}");
-            err(StatusCode::INTERNAL_SERVER_ERROR, "execution failed")
+    let prompt = body.prompt.filter(|p| !p.trim().is_empty());
+    match state.inner.board.request_run(id, actor_of(&ctx), prompt) {
+        Ok(()) => {
+            (StatusCode::ACCEPTED, Json(json!({ "task_id": id, "status": "queued" }))).into_response()
         }
-    }
-}
-
-/// Render a `PipelineOutcome` as the execution response.
-fn json_outcome(_id: uuid::Uuid, outcome: wyrtloom_core::pipeline::PipelineOutcome) -> Response {
-    use wyrtloom_core::pipeline::PipelineOutcome as Out;
-    match outcome {
-        Out::Done { task_id, result } => (
-            StatusCode::OK,
-            Json(json!({ "task_id": task_id, "status": "done", "result": result })),
-        )
-            .into_response(),
-        Out::Blocked { task_id, reason } => (
-            StatusCode::OK,
-            Json(json!({ "task_id": task_id, "status": "blocked", "reason": reason })),
-        )
-            .into_response(),
-        Out::Stopped { task_id } => (
-            StatusCode::OK,
-            Json(json!({ "task_id": task_id, "status": "stopped" })),
-        )
-            .into_response(),
+        Err(KanbanError::NotFound(_)) => err(StatusCode::NOT_FOUND, "task not found"),
+        Err(KanbanError::DependenciesNotDone) => {
+            err(StatusCode::CONFLICT, "task dependencies are not all done")
+        }
+        Err(KanbanError::IllegalTransition { .. }) => {
+            err(StatusCode::CONFLICT, "a running or finished task cannot be run")
+        }
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "run request failed"),
     }
 }
 
@@ -555,12 +486,9 @@ async fn plugins(State(state): State<AppState>) -> Response {
 }
 
 async fn logs(State(state): State<AppState>) -> Response {
-    match &state.inner.logger {
-        Some(logger) => match logger.all_logs() {
-            Ok(entries) => (StatusCode::OK, Json(json!({ "logs": entries }))).into_response(),
-            Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "log read failed"),
-        },
-        None => (StatusCode::OK, Json(json!({ "logs": [] }))).into_response(),
+    match state.inner.calls.calls() {
+        Ok(entries) => (StatusCode::OK, Json(json!({ "logs": entries }))).into_response(),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "log read failed"),
     }
 }
 

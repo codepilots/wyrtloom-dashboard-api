@@ -18,52 +18,52 @@ export PATH="/home/autumn/.hermes/profiles/coder/home/.rustup/toolchains/stable-
 cargo build && cargo test && cargo clippy --all-targets
 ```
 
-Run (loopback only, audit file mandatory):
+This crate is a **frontend plugin** of the `wyrtloom` host, not a server of its own. The host
+opens the board and call log and lends them to it ([design](https://github.com/codepilots/wyrtloom/blob/main/docs/runtime.md)). It has no LLM provider:
+"execute" asks the board for a run, and the host's worker does the running.
+
+Start it from the `wyrtloom` repo:
 
 ```sh
-cargo run -- \
-  --bind 127.0.0.1:7878 \
-  --kanban-db kanban.db \
-  --store store.db \
-  --config wyrtloom.toml \
-  --session-key-file session.key \
-  --audit-file audit.jsonl \
-  --cors-origin https://dashboard.example
+cargo run -- serve
 ```
 
-* `--audit-file` is **required** — the server fails closed if it is absent or
-  cannot be opened.
-* `--session-key-file` is generated (32 random bytes, `0600`) if missing and
-  reused thereafter, so sessions and the audit hash-chain survive a restart.
-* Binding a non-loopback address over plain HTTP is **refused** unless
-  `--insecure-allow-remote-http` is passed. Loopback is a deployment rail, *not*
-  an authentication boundary (see below) — put TLS termination in front and keep
-  this on loopback.
-* `--cors-origin` is repeatable and matched **exactly**. With no origins,
-  cross-origin access is denied; credentials are only enabled alongside an
-  explicit origin list (never `Any` / request-mirroring).
+Its settings are in `wyrtloom.toml`, under its `[[plugin]]` entry:
 
-## Provisioning (run only while the server is stopped)
+```toml
+[plugin.settings]
+bind             = "127.0.0.1:7878"
+store            = "dashboard-data/store.db"
+session_key_file = "dashboard-data/session.key"
+audit_file       = "dashboard-data/audit.jsonl"
+cors_origins     = ["https://dashboard.example"]
+```
 
-Two one-shot subcommands provision initial state. Each performs its action and
-exits immediately — it does **not** start the server:
+* The audit file is mandatory; the dashboard refuses to start if it cannot be opened or verified.
+* The session key is generated (32 random bytes, `0600`) if missing and reused thereafter, so
+  sessions and the audit hash-chain survive a restart.
+* A non-loopback `bind` over plain HTTP is **refused** unless `insecure_allow_remote_http = true`.
+  Loopback is a deployment rail, *not* an authentication boundary (see below), so put TLS
+  termination in front and keep this on loopback.
+* `cors_origins` are matched **exactly**. With none, cross-origin access is denied.
+
+## Provisioning (run only while the host is stopped)
+
+This repo's binary only provisions. Each action runs once and exits. Give it the same paths as
+`[plugin.settings]`:
 
 ```sh
+D=../wyrtloom/dashboard-data
 # Issue a single-use bootstrap enrollment key (printed to stdout):
-cargo run -- --store store.db --issue-bootstrap-key
+cargo run -- --store $D/store.db --issue-bootstrap-key
 
 # Create a fully-privileged admin (password from $WYRTLOOM_ADMIN_PASSWORD):
-WYRTLOOM_ADMIN_PASSWORD=… cargo run -- --store store.db --create-admin alice
+WYRTLOOM_ADMIN_PASSWORD=… cargo run -- --store $D/store.db --create-admin alice
 ```
 
-**Run provisioning only while the server is stopped.** Provisioning is a
-*second process* that opens the same `store.db` as a running server. The
-bootstrap single-use guarantee (a per-process enroll lock) and the audit
-hash-chain both assume a **single writer**; a concurrent provisioning process
-would split that state. Provisioning therefore writes no audit entries and
-deliberately builds its `SecurityModule` **without** the audit file, so it never
-opens a second appender on the audit JSONL (which would risk forking the
-tamper-evident chain). Only the long-running server path attaches `--audit-file`.
+**Stop `wyrtloom serve` first.** The bootstrap single-use guarantee (a per-process enroll lock)
+and the audit hash-chain both assume a **single writer**. These two actions write no audit entries
+and never open the audit file.
 
 ## Authentication header scheme
 
@@ -119,6 +119,7 @@ Failure → `401` (auth) / `403` (RBAC).
 | POST   | `/api/tasks/:id/transition`   | Role: Operator       |
 | POST   | `/api/tasks/:id/claim`        | Role: Operator       |
 | POST   | `/api/tasks/:id/block`        | Role: Operator       |
+| POST   | `/api/tasks/:id/execute`      | Role: Operator       |
 | GET    | `/api/config`                 | Role: Admin          |
 | PUT    | `/api/config`                 | Role: Admin          |
 | GET    | `/api/plugins`                | Role: Viewer         |
@@ -150,14 +151,14 @@ and an `anchor_verified` flag from `SecurityModule::verify_anchor`.
 * **Body limit** — `tower_http::RequestBodyLimitLayer` at 64 KiB.
 * **Exact-origin CORS** — `AllowOrigin::list` only; never `Any` or mirror;
   credentials only with the explicit list.
-* **Mandatory audit file** — fail closed if `--audit-file` is missing.
-* **Audit anchor** — a signed entry count + chain head is kept in `--store`; an
+* **Mandatory audit file** — fail closed if it cannot be opened or verified.
+* **Audit anchor** — a signed entry count + chain head is kept in the store; an
   audit file with its newest entries dropped is refused at startup. An audit file
-  that predates anchoring needs one start with `--audit-anchor-enroll`.
+  that predates anchoring needs one run of the binary with `--audit-anchor-enroll`.
 * **No secrets in audit detail** — only public identifiers (client id, user id,
   method, path) are recorded; tokens, passwords, and keys never are.
 * **Config path is fixed server-side** — `/api/config` reads/writes only the
-  `--config` path and validates submitted TOML (traversal rejected by the loader).
+  host's own config path and validates submitted TOML (traversal rejected by the loader).
 * **Security response headers** — every response carries
   `Content-Security-Policy` (`default-src 'self'; script-src 'self'; object-src
   'none'; base-uri 'none'; frame-ancestors 'none'`), `X-Content-Type-Options:

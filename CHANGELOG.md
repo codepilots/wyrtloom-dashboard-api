@@ -4,12 +4,18 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **The dashboard is now a plugin of the `wyrtloom` host** (`server::Dashboard`, contract
+  `wyrtloom.frontend`) and starts with `wyrtloom serve`. It no longer opens the board or call log,
+  and no longer contains an LLM provider. Design and security review: [runtime.md](https://github.com/codepilots/wyrtloom/blob/main/docs/runtime.md).
+- `POST /api/tasks/:id/execute` queues the task for the host's worker and answers `202` at once,
+  instead of running the agent inside the request.
+- Server options are `[plugin.settings]` in `wyrtloom.toml`. The binary only provisions:
+  `--issue-bootstrap-key`, `--create-admin`, and `--audit-anchor-enroll`, which is now a one-shot
+  action rather than a server flag.
+
 ### Added
-- The execute route uses the provider named by `[provider] name`: `ollama`, or `nous` with
-  its key in `NOUS_API_KEY`. Previously every name got the Ollama client. An unknown name
-  now disables execution (503) instead.
-- `NOUS_API_KEY` is only sent to the hosted Nous endpoint or loopback, so `PUT /api/config`
-  cannot redirect it to another server.
+- Tasks carry `prompt`, `result` and `run_requested`.
 
 ### Security
 - **Audit-chain anchoring.** The server keeps a signed high-water mark of the
@@ -19,11 +25,12 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
   `PersistenceAuditAnchor` from `wyrtloom-core` (requires the core release that
   adds them).
 - `GET /api/audit` gains `anchor_verified` (additive).
-- New `--audit-anchor-enroll` flag for one-time adoption on an existing audit file.
+- New `--audit-anchor-enroll` action for one-time adoption on an existing audit file.
 
 ### Upgrade note
 - An existing deployment with a non-empty audit file will **refuse to start**
-  until it is started once with `--audit-anchor-enroll`.
+  until `--audit-anchor-enroll` has been run once.
+- Moving from the standalone server: see "Upgrading" in `docs/deployment.md`.
 - Deleting or rotating the audit file now stops the server starting; see
   `docs/deployment.md`.
 

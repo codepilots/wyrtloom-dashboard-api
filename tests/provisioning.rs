@@ -1,7 +1,7 @@
 //! Subprocess tests for the one-shot provisioning subcommands.
 //!
 //! These run the real binary (`CARGO_BIN_EXE_wyrtloom-dashboard-api`) so they
-//! exercise `run()`'s mode selection end-to-end. The security-critical
+//! exercise each action end-to-end. The security-critical
 //! invariant under test: provisioning mode must NOT open or grow the audit file
 //! (it builds the `SecurityModule` without `with_audit_file`), so it cannot
 //! fork the tamper-evident chain a running server is appending to.
@@ -34,7 +34,6 @@ fn issue_bootstrap_key_does_not_create_audit_file() {
     let store = dir.join("store.db");
     let audit = dir.join("audit.jsonl");
     let session_key = dir.join("session.key");
-    let config = dir.join("wyrtloom.toml");
 
     // Audit file must not exist beforehand.
     assert!(!audit.exists());
@@ -46,8 +45,6 @@ fn issue_bootstrap_key_does_not_create_audit_file() {
         .arg(&audit)
         .arg("--session-key-file")
         .arg(&session_key)
-        .arg("--config")
-        .arg(&config)
         .arg("--issue-bootstrap-key")
         .output()
         .expect("run provisioning binary");
@@ -99,7 +96,6 @@ fn create_admin_does_not_grow_audit_file() {
     let store = dir.join("store.db");
     let audit = dir.join("audit.jsonl");
     let session_key = dir.join("session.key");
-    let config = dir.join("wyrtloom.toml");
 
     // Pre-seed a non-empty audit file (as a running server would leave behind).
     let seeded = "{\"pre-existing\":\"entry\"}\n";
@@ -113,8 +109,6 @@ fn create_admin_does_not_grow_audit_file() {
         .arg(&audit)
         .arg("--session-key-file")
         .arg(&session_key)
-        .arg("--config")
-        .arg(&config)
         .arg("--create-admin")
         .arg("alice")
         .env("WYRTLOOM_ADMIN_PASSWORD", "correct-horse-battery-staple")

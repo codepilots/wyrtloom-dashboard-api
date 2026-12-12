@@ -7,7 +7,7 @@ directory, TOFU client-auth scheme, SQLite persistence, config loader, call
 logger) behind a **default-deny, typed router**.
 
 This reference is verified against the source (`src/routes.rs`, `src/auth.rs`,
-`src/session.rs`, `src/main.rs`). Every endpoint below is registered in the
+`src/session.rs`, `src/server.rs`). Every endpoint below is registered in the
 single `route_table()` source of truth; there is no path that bypasses it.
 
 For how a client produces the request signature, see
@@ -64,6 +64,7 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | POST | `/api/tasks/:id/transition` | `Role(Operator)` |
 | POST | `/api/tasks/:id/claim` | `Role(Operator)` |
 | POST | `/api/tasks/:id/block` | `Role(Operator)` |
+| POST | `/api/tasks/:id/execute` | `Role(Operator)` |
 | GET | `/api/config` | `Role(Admin)` |
 | PUT | `/api/config` | `Role(Admin)` |
 | GET | `/api/plugins` | `Role(Viewer)` |
@@ -168,7 +169,9 @@ Fetch a single task by UUID.
 
 - **Auth:** `Role(Viewer)`.
 - **Path parameter:** `:id` — task UUID.
-- **Success — `200 OK`:** the full task object.
+- **Success — `200 OK`:** the full task object. Besides its state and history it carries
+  `prompt` (what the agent was last asked, or `null` for the title), `result` (the agent's answer,
+  or `null`) and `run_requested` (whether a requested run is waiting).
 - **Errors:**
   - `404 Not Found` — task not found (also returned for a malformed UUID path).
   - `401` / `403` — auth / role failure.
@@ -233,9 +236,24 @@ verified human actor.
   - `400 Bad Request` — block rejected.
   - `401` / `403` — auth / role failure.
 
+### POST `/api/tasks/:id/execute`
+
+Ask the host to run a task. Returns once the request is recorded; the host's worker runs it later.
+Poll `GET /api/tasks/:id` until `run_requested` is `false` and `state` is not `Running`. The answer
+is then in `result`, or the reason it stopped in `block_reason`.
+
+- **Auth:** `Role(Operator)`.
+- **Path parameter:** `:id` — task UUID.
+- **Request body:** `{ "prompt": "<optional string>" }`. Omitted or blank uses the task's title.
+- **Success — `202 Accepted`:** `{ "task_id": "<uuid>", "status": "queued" }`
+- **Errors:**
+  - `404 Not Found` — no such task.
+  - `409 Conflict` — the task is running or finished, or its dependencies are not all done.
+  - `401` / `403` — auth / role failure.
+
 ### GET `/api/config`
 
-Read the server's `wyrtloom.toml`. Reads only the fixed server-side `--config`
+Read the server's `wyrtloom.toml`. Reads only the host's own config
 path — never a caller-supplied path (no traversal).
 
 - **Auth:** `Role(Admin)`.
@@ -300,11 +318,10 @@ List the configured plugin manifests (from the same fixed config path).
 
 ### GET `/api/logs`
 
-Return all call-logger entries (if a logger DB was configured).
+Return all entries of the host's call log.
 
 - **Auth:** `Role(Admin)`.
-- **Success — `200 OK`:** `{ "logs": [ <entry>, ... ] }`. If no logger DB is
-  configured, returns `{ "logs": [] }`.
+- **Success — `200 OK`:** `{ "logs": [ <entry>, ... ] }`.
 - **Errors:**
   - `500 Internal Server Error` — log read failed.
   - `401` / `403` — auth / role failure.
@@ -415,7 +432,7 @@ body buffering used for the signed body. Over-limit → `413 Payload Too Large`.
 
 ### CORS
 
-Exact-origin only. `--cors-origin` is repeatable and matched **exactly** via
+Exact-origin only. Each entry in `cors_origins` is matched **exactly** via
 `AllowOrigin::list`; the server never uses `Any` or request-mirroring. With no
 configured origin, cross-origin access is denied (same-origin SPAs still work);
 credentials are enabled **only** alongside an explicit origin list. Allowed

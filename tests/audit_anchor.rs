@@ -1,19 +1,18 @@
-//! Subprocess tests for audit-chain anchoring at server startup.
+//! Audit-chain anchoring when the dashboard is opened.
 //!
-//! These run the real binary so they exercise `run()`'s wiring: the anchor
-//! lives in the persistence store (`store.db`), and a server must refuse to
-//! start on an audit file that is shorter than its anchor, or that has no
-//! anchor at all unless `--audit-anchor-enroll` is passed.
+//! The anchor lives in the persistence store (`store.db`). The dashboard must
+//! refuse an audit file that is shorter than its anchor, or that has no anchor at
+//! all until the provisioning binary has enrolled it once.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 
 use wyrtloom_core::audit_anchor::PersistenceAuditAnchor;
 use wyrtloom_core::persistence::PersistenceProvider;
 use wyrtloom_core::security::{AnchorEnrollment, SecurityModule, SecurityPolicy};
+use wyrtloom_dashboard_api::server::{Dashboard, Settings};
 use wyrtloom_store_sqlite::SqliteStore;
 
 const BIN: &str = env!("CARGO_BIN_EXE_wyrtloom-dashboard-api");
@@ -63,53 +62,37 @@ impl Fixture {
         }
     }
 
-    fn server(&self, extra: &[&str]) -> Command {
-        let mut cmd = Command::new(BIN);
-        cmd.arg("--bind")
-            .arg("127.0.0.1:0")
+    fn open(&self) -> anyhow::Result<Dashboard> {
+        let path = |name| self.path(name).to_str().unwrap().to_string();
+        Dashboard::open(Settings {
+            store: path("store.db"),
+            session_key_file: path("session.key"),
+            audit_file: path("audit.jsonl"),
+            ..Settings::default()
+        })
+    }
+
+    fn expect_refusal(&self) -> String {
+        format!("{:#}", self.open().err().expect("must refuse to open"))
+    }
+
+    fn expect_start(&self) {
+        self.open().expect("must open");
+    }
+
+    /// Run the one-time enrolment action of the provisioning binary.
+    fn enroll(&self) -> (bool, String) {
+        let out = Command::new(BIN)
             .arg("--store")
             .arg(self.path("store.db"))
-            .arg("--kanban-db")
-            .arg(self.path("kanban.db"))
             .arg("--audit-file")
             .arg(self.path("audit.jsonl"))
             .arg("--session-key-file")
             .arg(self.path("session.key"))
-            .arg("--config")
-            .arg(self.path("wyrtloom.toml"))
-            .args(extra);
-        cmd
-    }
-
-    /// Run the server expecting it to refuse to start; return its stderr.
-    fn expect_refusal(&self, extra: &[&str]) -> String {
-        let out = self.server(extra).output().expect("run server binary");
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(!out.status.success(), "server must refuse to start: {stderr}");
-        stderr
-    }
-
-    /// Run the server expecting it to come up; kill it once it is listening.
-    fn expect_start(&self, extra: &[&str]) {
-        let mut child = self
-            .server(extra)
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn server binary");
-        let mut seen = String::new();
-        let mut listening = false;
-        for line in BufReader::new(child.stderr.take().unwrap()).lines() {
-            let line = line.unwrap();
-            seen.push_str(&line);
-            seen.push('\n');
-            if line.contains("listening on") {
-                listening = true;
-                break;
-            }
-        }
-        child.kill().ok();
-        child.wait().ok();
-        assert!(listening, "server did not start: {seen}");
+            .arg("--audit-anchor-enroll")
+            .output()
+            .expect("run provisioning binary");
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
     }
 }
 
@@ -129,9 +112,9 @@ fn keep_first_lines(path: &Path, n: usize) {
 #[test]
 fn fresh_install_starts_and_is_anchored() {
     let f = Fixture::new("fresh");
-    f.expect_start(&[]);
+    f.expect_start();
     // A second start finds the anchor it wrote and accepts the log.
-    f.expect_start(&[]);
+    f.expect_start();
 }
 
 #[test]
@@ -139,10 +122,11 @@ fn truncated_audit_file_refuses_to_start() {
     let f = Fixture::new("trunc");
     f.write_log(4, true);
     keep_first_lines(&f.path("audit.jsonl"), 2);
-    let stderr = f.expect_refusal(&[]);
+    let stderr = f.expect_refusal();
     assert!(stderr.contains("truncated"), "stderr: {stderr}");
     // The enrolment flag must not be a way round an existing anchor.
-    let stderr = f.expect_refusal(&["--audit-anchor-enroll"]);
+    let (ok, stderr) = f.enroll();
+    assert!(!ok);
     assert!(stderr.contains("truncated"), "stderr: {stderr}");
 }
 
@@ -150,18 +134,18 @@ fn truncated_audit_file_refuses_to_start() {
 fn intact_anchored_audit_file_starts() {
     let f = Fixture::new("intact");
     f.write_log(3, true);
-    f.expect_start(&[]);
+    f.expect_start();
 }
 
 #[test]
 fn existing_unanchored_audit_file_needs_the_enroll_flag_once() {
     let f = Fixture::new("enroll");
     f.write_log(3, false);
-    let stderr = f.expect_refusal(&[]);
+    let stderr = f.expect_refusal();
     assert!(stderr.contains("anchor missing"), "stderr: {stderr}");
     assert!(stderr.contains("--audit-anchor-enroll"), "stderr: {stderr}");
 
-    f.expect_start(&["--audit-anchor-enroll"]);
+    assert!(f.enroll().0);
     // Once enrolled, the flag is no longer needed.
-    f.expect_start(&[]);
+    f.expect_start();
 }
