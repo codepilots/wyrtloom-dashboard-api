@@ -24,6 +24,7 @@ use wyrtloom_core::kanban::{Checkpoint, KanbanBoard, NewTask, Proposal, Question
 use wyrtloom_core::persistence::PersistenceProvider;
 use wyrtloom_core::security::{SecurityModule, SecurityPolicy};
 use wyrtloom_core::users::{NewUser, Role, UserDirectory};
+use wyrtloom_core::check::{Checked, Verdict};
 use wyrtloom_core::workspace::{Branch, FileWrite, Project, Workspace};
 use wyrtloom_workspace_git::GitWorkspace;
 
@@ -59,6 +60,7 @@ fn build_state() -> (AppState, Arc<SecurityModule>) {
         clients,
         board,
         workspace: None,
+        recorder: None,
         calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
         security: security.clone(),
         auth_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -747,15 +749,29 @@ async fn looking_over_and_merging_changes() {
         board.transition(id, s, "agent".into(), None).unwrap();
     }
     let commit = workspace.changes(&branch).unwrap().unwrap().commit;
+    let check = Checked {
+        commit: commit.clone(),
+        base: "b".into(),
+        verdict: Verdict::Failing,
+        reasons: vec!["1 test fails".into()],
+        measured: None,
+        unmeasured: vec![],
+        inspected: vec![],
+        uninspected: vec![],
+        uninspected_why: None,
+        explained: vec![],
+        at: wyrtloom_core::types::Timestamp::now(),
+    };
     let question = Question {
         id: uuid::Uuid::new_v4(),
         reason: "ready".into(),
         can_retry: true,
         asked_at: wyrtloom_core::types::Timestamp::now(),
         plan: None,
-        changes: Some(Proposal { commit, result: "did it".into() }),
+        changes: Some(Proposal { commit, result: "did it".into(), check: Some(check) }),
     };
-    let body = json!({ "question_id": question.id });
+    let body = json!({ "question_id": question.id, "confirmed": true });
+    let unsure = json!({ "question_id": question.id });
     let approve = json!({ "question_id": question.id, "action": "approve" });
     board.ask(id, "agent".into(), question, Checkpoint::new("p")).unwrap();
 
@@ -770,6 +786,12 @@ async fn looking_over_and_merging_changes() {
     assert_eq!(status_of(h.router(), post(&at("answer"), approve, &op)).await, StatusCode::BAD_REQUEST);
     assert_eq!(board.get(id).unwrap().state, TaskState::Blocked);
 
+    // The page reads the check from here.
+    let (_, shown) = body_json(h.router(), get(&format!("/api/tasks/{id}"))).await;
+    assert_eq!(shown["question"]["changes"]["check"]["verdict"], "Failing", "{shown}");
+    let (status, refused) = body_json(h.router(), post(&at("merge"), unsure, &op)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(refused["error"].as_str().unwrap().contains("the check says: Failing"), "{refused}");
     let (status, merged) = body_json(h.router(), post(&at("merge"), body.clone(), &op)).await;
     assert_eq!((status, merged["status"].as_str()), (StatusCode::OK, Some("merged")));
     let task = board.get(id).unwrap();

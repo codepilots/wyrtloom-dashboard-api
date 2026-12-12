@@ -11,11 +11,7 @@ and [dashboard-user-guide.md](https://github.com/codepilots/wyrtloom-dashboard-w
 
 ## Building
 
-The Rust toolchain is not on the default `PATH`; export it first:
-
-```sh
-export PATH="/home/autumn/.hermes/profiles/coder/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH"
-```
+It needs a stable Rust toolchain, for example from `rustup`.
 
 ### API (`wyrtloom-dashboard-api`)
 

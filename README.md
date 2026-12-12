@@ -11,10 +11,7 @@ header scheme below.
 
 ## Build & run
 
-Cargo/rustc are not on the default PATH in this environment:
-
 ```sh
-export PATH="/home/autumn/.hermes/profiles/coder/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH"
 cargo build && cargo test && cargo clippy --all-targets
 ```
 

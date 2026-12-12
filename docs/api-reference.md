@@ -378,7 +378,9 @@ Merge those changes into the project's `wyrtloom/main` and mark the task done. T
 discard them, use `answer` with `guide` or `stop`.
 
 - **Auth:** `Role(Operator)`.
-- **Body:** `{ "question_id": "<uuid>" }`, so that only the changes that were shown are merged.
+- **Body:** `{ "question_id": "<uuid>", "confirmed": false }`. The id makes sure that only the changes that were shown are merged.
+  `confirmed` (optional) says that the person knows what the check found. Without it the answer is `409` if the check is Failing or
+  Not checked, or found code that may do harm.
 - **Success — `200 OK`:** `{ "task_id": "<uuid>", "status": "merged" }`
 - **Errors:** `404` — no such task; `409` — the question is closed or has no changes, or the changes
   conflict, or the branch has moved or is checked out. The message says which.
@@ -398,7 +400,8 @@ path — never a caller-supplied path (no traversal).
       "file_write_prefixes": ["..."],
       "network_allowlist": ["..."],
       "allow_shell": false,
-      "allow_git": false
+      "allow_git": false,
+      "allow_sandboxed_run": false
     }
   }
   ```

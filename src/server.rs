@@ -122,6 +122,7 @@ impl Dashboard {
                 clients: self.clients.clone(),
                 board: core.board,
                 workspace: core.workspace,
+                recorder: core.recorder,
                 calls: core.calls,
                 security: self.security.clone(),
                 // Cap concurrent argon2 verifications to the CPU count (min 1).

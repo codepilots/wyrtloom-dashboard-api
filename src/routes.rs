@@ -290,6 +290,9 @@ pub struct EditProjectBody {
 #[derive(Deserialize)]
 pub struct MergeTaskBody {
     pub question_id: uuid::Uuid,
+    /// That the person knows what a check found and wants to merge all the same.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Deserialize)]
@@ -889,8 +892,10 @@ async fn merge_task(
         return err(StatusCode::CONFLICT, "no projects are set up");
     };
     let (board, actor) = (state.inner.board.clone(), actor_of(&ctx));
+    let recorder = state.inner.recorder.clone();
     let merged = tokio::task::spawn_blocking(move || {
-        workspace::approve(&*board, &*workspace, id, body.question_id, actor)
+        let recorder = recorder.as_deref();
+        workspace::approve(&*board, &*workspace, recorder, id, body.question_id, actor, body.confirmed)
     })
     .await;
     match merged {
@@ -906,6 +911,7 @@ async fn merge_task(
         Ok(Err(MergeError::Board(KanbanError::InvalidAnswer(why)))) => {
             err(StatusCode::CONFLICT, why)
         }
+        Ok(Err(e @ MergeError::Unconfirmed(_))) => err(StatusCode::CONFLICT, &e.to_string()),
         Ok(Err(MergeError::Workspace(
             e @ (WorkspaceError::Conflict(_)
             | WorkspaceError::Moved
@@ -1012,6 +1018,7 @@ struct ConfigView {
     network_allowlist: Vec<String>,
     allow_shell: bool,
     allow_git: bool,
+    allow_sandboxed_run: bool,
 }
 
 fn config_to_json(cfg: &wyrtloom_config::Config) -> Result<serde_json::Value, serde_json::Error> {
@@ -1024,6 +1031,7 @@ fn config_to_json(cfg: &wyrtloom_config::Config) -> Result<serde_json::Value, se
         network_allowlist: cfg.security.network_allowlist.clone(),
         allow_shell: cfg.security.allow_shell,
         allow_git: cfg.security.allow_git,
+        allow_sandboxed_run: cfg.security.allow_sandboxed_run,
     };
     Ok(json!({ "toml": toml, "security": serde_json::to_value(view)? }))
 }

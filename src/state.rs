@@ -20,6 +20,7 @@ use wyrtloom_core::persistence::{
 };
 use wyrtloom_core::security::SecurityModule;
 use wyrtloom_core::users::UserDirectory;
+use wyrtloom_core::report::Recorder;
 use wyrtloom_core::workspace::Workspace;
 use wyrtloom_core::client_auth::ClientAuthScheme;
 use wyrtloom_core::frontend::CallHistory;
@@ -66,6 +67,8 @@ pub struct Inner {
     pub board: Arc<dyn KanbanBoard>,
     /// `None` if working on projects is turned off.
     pub workspace: Option<Arc<dyn Workspace>>,
+    /// Writes the result of a check into the project. `None` if checks are off.
+    pub recorder: Option<Arc<Recorder>>,
     /// Read-only: the dashboard cannot add call-log entries.
     pub calls: Arc<dyn CallHistory>,
     pub security: Arc<SecurityModule>,
