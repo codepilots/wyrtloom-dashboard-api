@@ -119,6 +119,12 @@ pub fn route_table() -> Vec<RouteSpec> {
             handler: get(task_changes),
         },
         RouteSpec {
+            method: "GET",
+            path: "/api/tasks/:id/calls",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: get(task_calls),
+        },
+        RouteSpec {
             method: "POST",
             path: "/api/tasks/:id/merge",
             auth: RequiredAuth::Role(Role::Operator),
@@ -814,6 +820,19 @@ async fn task_changes(State(state): State<AppState>, Path(id): Path<uuid::Uuid>)
         }
         Ok(Ok(_)) => err(StatusCode::CONFLICT, "the branch is no longer as the agent left it"),
         _ => err(StatusCode::INTERNAL_SERVER_ERROR, "the changes could not be read"),
+    }
+}
+
+/// The model calls made for a task, with what the model replied.
+async fn task_calls(State(state): State<AppState>, Path(id): Path<uuid::Uuid>) -> Response {
+    match state.inner.calls.calls_for(id) {
+        Ok(mut calls) => {
+            for call in &mut calls {
+                call.output = call.output.take().map(|o| workspace::mark_invisible(&o));
+            }
+            (StatusCode::OK, Json(json!({ "calls": calls }))).into_response()
+        }
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "log read failed"),
     }
 }
 

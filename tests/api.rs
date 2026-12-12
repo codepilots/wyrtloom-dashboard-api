@@ -18,6 +18,8 @@ use tower::ServiceExt;
 use wyrtloom_clientauth_tofu::TofuClientAuth;
 use wyrtloom_core::client_auth::{canonical_request as canonicalize, ClientAuthScheme, EnrollmentRequest};
 use wyrtloom_core::frontend::ReadOnlyLog;
+use wyrtloom_core::logger::{CallLog, CallLogger, CallOutcome};
+use wyrtloom_core::provider::Usage;
 use wyrtloom_core::kanban::{Checkpoint, KanbanBoard, NewTask, Proposal, Question, TaskState};
 use wyrtloom_core::persistence::PersistenceProvider;
 use wyrtloom_core::security::{SecurityModule, SecurityPolicy};
@@ -848,4 +850,39 @@ async fn managing_projects() {
     assert_eq!(call!("DELETE", "/api/projects/p", none, &admin).0, StatusCode::NOT_FOUND);
     let log = format!("{:?}", h.security.audit_log_snapshot());
     assert!(log.contains(&format!("human:{admin_id} removed project 'p'")));
+}
+
+#[tokio::test]
+async fn operators_see_what_the_model_replied() {
+    let mut h = Harness::new();
+    let logger = Arc::new(SqliteCallLogger::in_memory().unwrap());
+    Arc::get_mut(&mut h.state.inner).expect("not shared yet").calls =
+        Arc::new(ReadOnlyLog::new(logger.clone()));
+    let task = uuid::Uuid::new_v4();
+    logger
+        .record(CallLog {
+            task,
+            profile: "default".into(),
+            provider: "p".into(),
+            model: "m".into(),
+            usage: Usage { input_tokens: 1, output_tokens: 2, cost: None },
+            outcome: CallOutcome::Completed,
+            at: wyrtloom_core::types::Timestamp::now(),
+            output: Some("not\u{202E} JSON\n".into()),
+        })
+        .unwrap();
+    let token = |name: &str, role: Role| {
+        h.create_user(name, "pw-for-tests-1", vec![role.clone()]);
+        let user = h.state.inner.users.authenticate(name, "pw-for-tests-1").unwrap();
+        h.mint_token(&user.id, vec![role], state::now_unix() + 600, &format!("n-{name}"))
+    };
+    let (op, viewer, admin) =
+        (token("oz", Role::Operator), token("vi", Role::Viewer), token("ada", Role::Admin));
+    let path = format!("/api/tasks/{task}/calls");
+    let (status, got) = body_json(h.router(), h.signed_request("GET", &path, b"", Some(&op))).await;
+    assert_eq!((status, &got["calls"][0]["output"]), (StatusCode::OK, &json!("not⟨U+202E⟩ JSON\n")));
+    let status = status_of(h.router(), h.signed_request("GET", &path, b"", Some(&viewer))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, logs) = body_json(h.router(), h.signed_request("GET", "/api/logs", b"", Some(&admin))).await;
+    assert!(logs["logs"][0].get("output").is_none());
 }

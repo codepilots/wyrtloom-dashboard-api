@@ -68,6 +68,7 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | POST | `/api/tasks/:id/answer` | `Role(Operator)` |
 | POST | `/api/tasks/:id/cancel` | `Role(Operator)` |
 | GET | `/api/tasks/:id/changes` | `Role(Viewer)` |
+| GET | `/api/tasks/:id/calls` | `Role(Operator)` |
 | POST | `/api/tasks/:id/merge` | `Role(Operator)` |
 | GET | `/api/projects` | `Role(Viewer)` |
 | POST | `/api/projects` | `Role(Admin)` |
@@ -347,6 +348,15 @@ What a task would change, while its question has `changes`.
 - **Success — `200 OK`:** `{ "commit", "files": [...], "diff", "truncated" }`. The diff is model output:
   show it as text. Characters that a reader would not see are spelt out, as in `⟨U+202E⟩`.
 - **Errors:** `404` — no such task; `409` — it has no changes to show, or its branch was altered.
+
+### GET `/api/tasks/:id/calls`
+
+The model calls made for a task, oldest first. An unknown task has none.
+
+- **Auth:** `Role(Operator)`. A reply can quote files that the agent was shown.
+- **Success — `200 OK`:** `{ "calls": [{ "model", "usage", "outcome", "at", "output", … }] }`. `output` is the
+  reply, with invisible characters spelt out; show it as text. It is absent if there was no reply or it
+  was not kept.
 
 ### POST `/api/tasks/:id/merge`
 
