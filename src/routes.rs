@@ -10,7 +10,7 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put, MethodRouter};
+use axum::routing::{delete, get, patch, post, put, MethodRouter};
 use axum::{Extension, Json, Router};
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,7 @@ use wyrtloom_core::escalation::HumanResponse;
 use wyrtloom_core::kanban::{
     BlockReason, BlockedBy, KanbanError, NewTask, Task, TaskQuery, TaskState, Work,
 };
+use wyrtloom_core::settings::{Change, SettingsError};
 use wyrtloom_core::users::Role;
 use wyrtloom_core::workspace::{self, Branch, MergeError, Project, WorkspaceError};
 
@@ -183,6 +184,24 @@ pub fn route_table() -> Vec<RouteSpec> {
             path: "/api/config",
             auth: RequiredAuth::Role(Role::Admin),
             handler: put(put_config),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/settings",
+            auth: RequiredAuth::Role(Role::Viewer),
+            handler: get(get_settings),
+        },
+        RouteSpec {
+            method: "PATCH",
+            path: "/api/settings",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: patch(change_settings),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/projects/:name/prepare",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(prepare_project),
         },
         RouteSpec {
             method: "GET",
@@ -683,6 +702,7 @@ async fn get_workspace(State(state): State<AppState>) -> Response {
         .collect();
     let body = json!({
         "enabled": running.is_some(),
+        "can_prepare": state.inner.settings.as_ref().is_some_and(|s| s.can_prepare()),
         "restart_needed": running.is_none() && wyrtloom_config::workspace_enabled(&cfg),
         "projects": projects,
     });
@@ -924,12 +944,12 @@ async fn merge_task(
 
 async fn get_config(State(state): State<AppState>) -> Response {
     // Server-config path only — never a caller-supplied path (no traversal).
-    match wyrtloom_config::load(&state.inner.config_path) {
-        Ok(cfg) => match config_to_json(&cfg) {
-            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-            Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "config serialise failed"),
-        },
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "config load failed"),
+    let Ok(text) = std::fs::read_to_string(&state.inner.config_path) else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "config load failed");
+    };
+    match wyrtloom_config::from_str(&text).map(|cfg| config_to_json(text, &cfg)) {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        _ => err(StatusCode::INTERNAL_SERVER_ERROR, "config load failed"),
     }
 }
 
@@ -955,9 +975,70 @@ async fn put_config(State(state): State<AppState>, body: String) -> Response {
         return err(StatusCode::BAD_REQUEST, "invalid configuration");
     }
     let _changing = lock_config(&state);
-    match wyrtloom_config::save(&state.inner.config_path, &cfg) {
+    // As it was sent, so that comments stay.
+    match wyrtloom_config::write(&state.inner.config_path, &body) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "config save failed"),
+    }
+}
+
+/// Every setting, with a description that a page can make a form from.
+async fn get_settings(State(state): State<AppState>) -> Response {
+    let Some(settings) = &state.inner.settings else { return no_settings() };
+    match settings.overview() {
+        Ok(overview) => (StatusCode::OK, Json(json!(overview))).into_response(),
+        Err(e) => settings_error(e),
+    }
+}
+
+/// Change some settings, for the next start of the host.
+async fn change_settings(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(change): Json<Change>,
+) -> Response {
+    let Some(settings) = &state.inner.settings else { return no_settings() };
+    let _changing = lock_config(&state);
+    match settings.change(&change) {
+        Ok(done) => {
+            for what in &done {
+                audit_change(&state, &ctx, what);
+            }
+            (StatusCode::OK, Json(json!({ "done": done }))).into_response()
+        }
+        Err(e) => settings_error(e),
+    }
+}
+
+/// Fetch what checking a project needs. The answer comes when that is done.
+async fn prepare_project(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(name): Path<String>,
+) -> Response {
+    let Some(settings) = state.inner.settings.clone() else { return no_settings() };
+    audit_change(&state, &ctx, &format!("asked to prepare project '{}'", workspace::mark_invisible(&name)));
+    match tokio::task::spawn_blocking(move || settings.prepare(&name)).await {
+        Ok(Ok(result)) => {
+            (StatusCode::OK, Json(json!({ "result": workspace::mark_invisible(&result) }))).into_response()
+        }
+        Ok(Err(e)) => settings_error(e),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "preparing failed"),
+    }
+}
+
+fn no_settings() -> Response {
+    err(StatusCode::NOT_FOUND, "this host offers no settings")
+}
+
+fn settings_error(e: SettingsError) -> Response {
+    let why = workspace::mark_invisible(&e.to_string());
+    match e {
+        SettingsError::NeedsAgreement(questions) => {
+            (StatusCode::CONFLICT, Json(json!({ "error": why, "needs_agreement": questions }))).into_response()
+        }
+        SettingsError::Refused(_) => err(StatusCode::BAD_REQUEST, &why),
+        SettingsError::Failed(_) => err(StatusCode::INTERNAL_SERVER_ERROR, &why),
     }
 }
 
@@ -1021,10 +1102,12 @@ struct ConfigView {
     allow_sandboxed_run: bool,
 }
 
-fn config_to_json(cfg: &wyrtloom_config::Config) -> Result<serde_json::Value, serde_json::Error> {
-    // Re-serialise to the on-disk TOML form so the client can round-trip it back
-    // through PUT, plus a structured security view.
-    let toml = wyrtloom_config::to_string(cfg).unwrap_or_default();
+/// The file as it is, so that the client can send it back through PUT, and a structured
+/// security view.
+fn config_to_json(
+    toml: String,
+    cfg: &wyrtloom_config::Config,
+) -> Result<serde_json::Value, serde_json::Error> {
     let view = ConfigView {
         file_read_prefixes: cfg.security.file_read_prefixes.clone(),
         file_write_prefixes: cfg.security.file_write_prefixes.clone(),

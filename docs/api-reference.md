@@ -79,6 +79,9 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | POST | `/api/workspace/enable` | `Role(Admin)` |
 | GET | `/api/config` | `Role(Admin)` |
 | PUT | `/api/config` | `Role(Admin)` |
+| GET | `/api/settings` | `Role(Viewer)` |
+| PATCH | `/api/settings` | `Role(Admin)` |
+| POST | `/api/projects/:name/prepare` | `Role(Admin)` |
 | GET | `/api/plugins` | `Role(Viewer)` |
 | GET | `/api/logs` | `Role(Admin)` |
 | GET | `/api/audit` | `Role(Admin)` |
@@ -344,7 +347,7 @@ Add, edit or remove a project. It applies at once and is saved to `wyrtloom.toml
 ### GET `/api/workspace`
 
 - **Auth:** `Role(Admin)`, as it shows paths on the server.
-- **Success — `200 OK`:** `{ "enabled", "restart_needed", "projects": [{ "name", "path", "base",
+- **Success — `200 OK`:** `{ "enabled", "restart_needed", "can_prepare", "projects": [{ "name", "path", "base",
   "active", "open_cards", "in_use" }] }`. A project is not `active` if the file was edited since the start.
 
 ### POST `/api/workspace/enable`
@@ -427,6 +430,41 @@ validated before saving to the fixed server path.
 
 Validation rejects path-traversal (`..`) in file capabilities and prefixes,
 SAFE-class plugins that declare capabilities, unknown TOML keys, and bad SemVer.
+
+### GET `/api/settings`
+
+Every setting of the core and its plugins, described well enough to make a form from. The format is in the core's
+[settings.md](https://github.com/codepilots/wyrtloom/blob/main/docs/settings.md).
+
+- **Auth:** `Role(Viewer)`. Keys are never included, only whether they are set.
+- **Success — `200 OK`:** `{ "sections": [{ "id", "schema", "values" }], "plugins": [{ "id", "schema", "values", "contract", "version",
+  "enabled", "permissions": ["..."], "locked": null }], "restart_needed" }`. `locked` says why a plugin cannot be turned on or off here.
+- **Errors:** `404` — the host offers no settings.
+
+### PATCH `/api/settings`
+
+Change settings, for the next start of the host. All of it or nothing.
+
+- **Auth:** `Role(Admin)`.
+- **Body:** every key is optional. Send only what changes.
+  ```json
+  {
+    "sections": { "check": { "enabled": true } },
+    "plugins": { "wyrtloom-check-python": { "enabled": true, "settings": { "memory_mb": 1024 } } },
+    "agreed": []
+  }
+  ```
+- **Success — `200 OK`:** `{ "done": ["set [check] enabled to true"] }`
+- **Errors:** `409` with `{ "error", "needs_agreement": ["..."] }` — show a person each of these. If they say yes, send the same body
+  again with them as `agreed`, word for word. `400` — not allowed, or the host could not start with it; says why.
+
+### POST `/api/projects/:name/prepare`
+
+Download what checking the project's tests needs. Answers when that is done, which may take minutes.
+
+- **Auth:** `Role(Admin)`. No body.
+- **Success — `200 OK`:** `{ "result": "<text>" }`
+- **Errors:** `400` — checks are off, there is no such project, another one is being prepared, or it failed; says why.
 
 ### GET `/api/plugins`
 

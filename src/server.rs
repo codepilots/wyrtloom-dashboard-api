@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use axum::http::{header, HeaderValue, Method};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tower::ServiceBuilder;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -25,6 +25,7 @@ use wyrtloom_core::client_auth::ClientAuthScheme;
 use wyrtloom_core::frontend::{CoreHandles, Frontend, FrontendError};
 use wyrtloom_core::persistence::PersistenceProvider;
 use wyrtloom_core::security::{AnchorEnrollment, SecurityModule, SecurityPolicy};
+use wyrtloom_core::settings::{Field, Kind};
 use wyrtloom_core::users::UserDirectory;
 use wyrtloom_store_sqlite::SqliteStore;
 use wyrtloom_users::UserStore;
@@ -36,7 +37,7 @@ use crate::state::{random_bytes, AppState, Inner, RateLimiter, MAX_BODY_BYTES};
 const AUDIT_ANCHOR_ID: &str = "dashboard-api";
 
 /// The plugin's `[plugin.settings]`. A misspelt key is an error, not ignored.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
     /// Address to listen on. Must be loopback unless `insecure_allow_remote_http`.
@@ -71,6 +72,25 @@ impl Settings {
         serde_json::to_value(settings)
             .and_then(serde_json::from_value)
             .context("invalid dashboard settings")
+    }
+
+    /// What can be set, for pages to show. None of it can be changed from a page: a
+    /// mistake would lock out whoever made it.
+    pub fn described() -> wyrtloom_core::settings::Settings {
+        let d = Self::default();
+        let field = |key, title, about, kind, default: serde_json::Value| Field::new(key, title, about, kind, default).fixed();
+        wyrtloom_core::settings::Settings {
+            title: "Dashboard",
+            about: "This dashboard. A mistake here could lock you out, so change these in the config file.",
+            fields: vec![
+                field("bind", "Address", "Where it listens.", Kind::Text(100), d.bind.to_string().into()),
+                field("store", "Users and browsers", "A file.", Kind::Text(1000), d.store.into()),
+                field("session_key_file", "Session key", "A file.", Kind::Text(1000), d.session_key_file.into()),
+                field("audit_file", "Audit log", "A file.", Kind::Text(1000), d.audit_file.into()),
+                field("cors_origins", "Other pages that may use it", "Their exact origins.", Kind::List, d.cors_origins.into()),
+                field("insecure_allow_remote_http", "Allow other computers without encryption", "Dangerous.", Kind::Flag, d.insecure_allow_remote_http.into()),
+            ],
+        }
     }
 
     /// The files this plugin creates and writes.
@@ -123,6 +143,7 @@ impl Dashboard {
                 board: core.board,
                 workspace: core.workspace,
                 recorder: core.recorder,
+                settings: core.settings,
                 calls: core.calls,
                 security: self.security.clone(),
                 // Cap concurrent argon2 verifications to the CPU count (min 1).
@@ -238,7 +259,7 @@ fn is_loopback(ip: IpAddr) -> bool {
 /// never with a wildcard or request-mirroring origin.
 fn build_cors(origins: &[String]) -> Result<CorsLayer> {
     let base = CorsLayer::new()
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE])
         .allow_headers([
             axum::http::header::AUTHORIZATION,
             axum::http::header::CONTENT_TYPE,
@@ -310,4 +331,15 @@ fn num_cpus() -> usize {
         .map(|n| n.get())
         .unwrap_or(1)
         .max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_setting_is_described_with_its_default() {
+        let described = Settings::described().filled(&Default::default(), |_| false);
+        assert_eq!(serde_json::json!(described), serde_json::json!(Settings::default()));
+    }
 }

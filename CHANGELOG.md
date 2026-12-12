@@ -15,6 +15,9 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
   action rather than a server flag.
 
 ### Added
+- `GET /api/settings` (Viewer) and `PATCH /api/settings` (Admin): all settings with their descriptions, as the host and its plugins
+  publish them. `POST /api/projects/:name/prepare` (Admin).
+- `GET` and `PUT /api/config` give and take the file as it is, so comments are kept.
 - A task's `question.changes.check` holds what the check of an agent's work found. `POST /api/tasks/:id/merge` takes `confirmed`,
   and refuses with `409` without it if the check failed, was not possible or found harmful code.
 - `POST /api/tasks/:id/continue` (Operator): let a task whose run has ended go on, with optional guidance.

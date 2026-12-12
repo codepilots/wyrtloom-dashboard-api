@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use wyrtloom_core::kanban::KanbanBoard;
+use wyrtloom_core::settings::SettingsStore;
 use wyrtloom_core::persistence::{
     CollectionSpec, PersistenceProvider, Query, Record, StoreError,
 };
@@ -69,6 +70,8 @@ pub struct Inner {
     pub workspace: Option<Arc<dyn Workspace>>,
     /// Writes the result of a check into the project. `None` if checks are off.
     pub recorder: Option<Arc<Recorder>>,
+    /// The host's settings. `None` if it offers none.
+    pub settings: Option<Arc<dyn SettingsStore>>,
     /// Read-only: the dashboard cannot add call-log entries.
     pub calls: Arc<dyn CallHistory>,
     pub security: Arc<SecurityModule>,

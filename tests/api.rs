@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 use wyrtloom_clientauth_tofu::TofuClientAuth;
+use wyrtloom_core::settings::{Change, Group, Overview, SettingsError, SettingsStore};
 use wyrtloom_core::client_auth::{canonical_request as canonicalize, ClientAuthScheme, EnrollmentRequest};
 use wyrtloom_core::frontend::ReadOnlyLog;
 use wyrtloom_core::logger::{CallLog, CallLogger, CallOutcome, ToolUse};
@@ -61,6 +62,7 @@ fn build_state() -> (AppState, Arc<SecurityModule>) {
         board,
         workspace: None,
         recorder: None,
+        settings: None,
         calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
         security: security.clone(),
         auth_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -840,7 +842,7 @@ async fn managing_projects() {
     let p = json!({ "name": "p", "path": at(&repo) });
     assert_eq!(call!("POST", "/api/projects", p.clone(), &admin).0, StatusCode::CONFLICT);
     let (_, view) = call!("GET", "/api/workspace", none.clone(), &admin);
-    assert_eq!(view, json!({ "enabled": false, "restart_needed": false, "projects": [] }));
+    assert_eq!(view, json!({ "enabled": false, "restart_needed": false, "can_prepare": false, "projects": [] }));
     assert_eq!(call!("POST", "/api/workspace/enable", none.clone(), &op).0, StatusCode::FORBIDDEN);
     assert_eq!(call!("POST", "/api/workspace/enable", none.clone(), &admin).0, StatusCode::OK);
     let (_, view) = call!("GET", "/api/workspace", none.clone(), &admin);
@@ -872,6 +874,14 @@ async fn managing_projects() {
     }
     let text = std::fs::read_to_string(&config).unwrap();
     assert!(text.contains("# Wyrtloom configuration"), "comments are kept");
+
+    // The editor for the whole file gives and takes it as it is.
+    let (_, raw) = call!("GET", "/api/config", none.clone(), &admin);
+    assert_eq!(raw["toml"], json!(text));
+    let edited = format!("{text}# mine\n");
+    let put = h.signed_request("PUT", "/api/config", edited.as_bytes(), Some(&admin));
+    assert_eq!(body_json(h.router(), put).await.0, StatusCode::OK);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), edited);
 
     // While a card has work under way, the project stays as it is.
     let work = json!({ "title": "t", "work": { "project": "p", "files": ["a"] } });
@@ -933,4 +943,85 @@ async fn operators_see_what_the_model_replied() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (_, logs) = body_json(h.router(), h.signed_request("GET", "/api/logs", b"", Some(&admin))).await;
     assert!(logs["logs"][0].get("output").is_none() && logs["logs"][0].get("tools").is_none());
+}
+
+/// One setting, which is kept in memory.
+#[derive(Default)]
+struct OneSetting(std::sync::Mutex<serde_json::Value>);
+
+impl SettingsStore for OneSetting {
+    fn overview(&self) -> Result<Overview, SettingsError> {
+        let values = [("enabled".to_string(), self.0.lock().unwrap().clone())].into_iter().collect();
+        let group = Group { id: "check".into(), schema: json!({ "type": "object" }), values };
+        Ok(Overview { sections: vec![group], plugins: vec![], restart_needed: true })
+    }
+
+    fn change(&self, change: &Change) -> Result<Vec<String>, SettingsError> {
+        let Some(values) = change.sections.get("check") else {
+            return Err(SettingsError::Refused("no \u{202E}such section".into()));
+        };
+        if change.agreed != ["Sure?"] {
+            return Err(SettingsError::NeedsAgreement(vec!["Sure?".into()]));
+        }
+        *self.0.lock().unwrap() = values["enabled"].clone();
+        Ok(vec!["set [check] enabled to true".into()])
+    }
+
+    fn can_prepare(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, project: &str) -> Result<String, SettingsError> {
+        Ok(format!("{project} is ready"))
+    }
+}
+
+#[tokio::test]
+async fn settings_are_read_by_viewers_and_changed_by_admins() {
+    let mut h = Harness::new();
+    let exp = state::now_unix() + 600;
+    let token = |name: &str, role: Role| {
+        h.create_user(name, "pw-for-tests-1", vec![role.clone()]);
+        let user = h.state.inner.users.authenticate(name, "pw-for-tests-1").unwrap();
+        (h.mint_token(&user.id, vec![role], exp, &format!("n-{name}")), user.id)
+    };
+    let ((admin, admin_id), (op, _), (viewer, _)) =
+        (token("ada", Role::Admin), token("oz", Role::Operator), token("vi", Role::Viewer));
+    macro_rules! call {
+        ($method:expr, $path:expr, $body:expr, $who:expr) => {{
+            let body: serde_json::Value = $body;
+            let body = if body.is_null() { vec![] } else { serde_json::to_vec(&body).unwrap() };
+            let (r, q) = (h.router(), h.signed_request($method, $path, &body, Some($who)));
+            body_json(r, q).await
+        }};
+    }
+    let none = || serde_json::Value::Null;
+    assert_eq!(call!("GET", "/api/settings", none(), &viewer).0, StatusCode::NOT_FOUND);
+    Arc::get_mut(&mut h.state.inner).expect("not shared").settings = Some(Arc::new(OneSetting::default()));
+
+    let on = |agreed: &[&str]| json!({ "sections": { "check": { "enabled": true } }, "agreed": agreed });
+    for who in [&op, &viewer] {
+        assert_eq!(call!("PATCH", "/api/settings", on(&["Sure?"]), who).0, StatusCode::FORBIDDEN);
+        assert_eq!(call!("POST", "/api/projects/p/prepare", none(), who).0, StatusCode::FORBIDDEN);
+    }
+    let (status, asked) = call!("PATCH", "/api/settings", on(&[]), &admin);
+    assert_eq!((status, &asked["needs_agreement"]), (StatusCode::CONFLICT, &json!(["Sure?"])));
+    let (_, shown) = call!("GET", "/api/settings", none(), &viewer);
+    assert_eq!(shown["sections"][0]["values"]["enabled"], json!(null), "nothing changed yet");
+    let (status, done) = call!("PATCH", "/api/settings", on(&["Sure?"]), &admin);
+    assert_eq!((status, &done["done"][0]), (StatusCode::OK, &json!("set [check] enabled to true")));
+    let (_, shown) = call!("GET", "/api/settings", none(), &viewer);
+    assert_eq!(shown["sections"][0]["values"]["enabled"], json!(true));
+
+    let (status, refused) = call!("PATCH", "/api/settings", json!({}), &admin);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!refused.to_string().contains('\u{202E}'), "{refused}");
+    // A misspelt key is not ignored.
+    let typo = call!("PATCH", "/api/settings", json!({ "section": {} }), &admin).0;
+    assert_eq!(typo, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, ready) = call!("POST", "/api/projects/p/prepare", none(), &admin);
+    assert_eq!((status, &ready["result"]), (StatusCode::OK, &json!("p is ready")));
+    let log = format!("{:?}", h.security.audit_log_snapshot());
+    assert!(log.contains(&format!("human:{admin_id} set [check] enabled to true")), "{log}");
 }
