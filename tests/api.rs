@@ -664,6 +664,19 @@ async fn approving_a_split_and_cancelling_it() {
     let task = board.get(busy).unwrap();
     assert!(task.state == TaskState::Running && task.stopping);
 
+    // Once it has ended it can be continued, with or without guidance.
+    let go_on = |body, token: &str| status_of(h.router(), post(busy, "continue", body, token));
+    assert_eq!(go_on(json!({}), &op).await, StatusCode::CONFLICT);
+    board.keep(busy, &Checkpoint::new("PROMPT")).unwrap();
+    board.complete(busy, "w".into(), "completed".into(), "R".into()).unwrap();
+    assert_eq!(go_on(json!({}), &viewer).await, StatusCode::FORBIDDEN);
+    assert_eq!(go_on(json!({ "text": "x".repeat(9000) }), &op).await, StatusCode::BAD_REQUEST);
+    assert_eq!(go_on(json!({ "text": "and more" }), &op).await, StatusCode::ACCEPTED);
+    assert!(board.checkpoint(busy).unwrap().unwrap().turns[0].content.ends_with("and more"));
+    board.cancel(busy, "o".into()).unwrap();
+    assert_eq!(go_on(json!({ "text": " " }), &op).await, StatusCode::ACCEPTED);
+    board.cancel(busy, "o".into()).unwrap();
+
     // A run that waits for a dependency, and one that need not.
     let after = board
         .create(NewTask { title: "after".into(), actor: "a".into(), depends_on: vec![id], work: None })

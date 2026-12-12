@@ -108,6 +108,12 @@ pub fn route_table() -> Vec<RouteSpec> {
         },
         RouteSpec {
             method: "POST",
+            path: "/api/tasks/:id/continue",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: post(continue_task),
+        },
+        RouteSpec {
+            method: "POST",
             path: "/api/tasks/:id/cancel",
             auth: RequiredAuth::Role(Role::Operator),
             handler: post(cancel_task),
@@ -314,6 +320,13 @@ pub struct ExecuteTaskBody {
 pub struct AnswerTaskBody {
     pub question_id: uuid::Uuid,
     pub action: AnswerAction,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ContinueTaskBody {
+    /// Guidance for the agent, if there is any.
     #[serde(default)]
     pub text: Option<String>,
 }
@@ -587,6 +600,31 @@ async fn answer_task(
         Err(e @ KanbanError::PlanRefused(_)) => err(StatusCode::CONFLICT, &e.to_string()),
         Err(KanbanError::InvalidAnswer(why)) => err(StatusCode::BAD_REQUEST, why),
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "answer failed"),
+    }
+}
+
+/// Let a task whose run has ended go on with the same conversation. Like a run
+/// request, this only queues it.
+async fn continue_task(
+    State(state): State<AppState>,
+    Path(id): Path<uuid::Uuid>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(body): Json<ContinueTaskBody>,
+) -> Response {
+    let text = body.text.filter(|t| !t.trim().is_empty());
+    match state.inner.board.continue_run(id, actor_of(&ctx), text) {
+        Ok(()) => {
+            (StatusCode::ACCEPTED, Json(json!({ "task_id": id, "status": "queued" }))).into_response()
+        }
+        Err(KanbanError::NotFound(_)) => err(StatusCode::NOT_FOUND, "task not found"),
+        Err(KanbanError::NothingToContinue) => {
+            err(StatusCode::CONFLICT, "there is nothing to continue; run the task instead")
+        }
+        Err(KanbanError::DependenciesNotDone) => {
+            err(StatusCode::CONFLICT, "task dependencies are not all done")
+        }
+        Err(KanbanError::InvalidAnswer(why)) => err(StatusCode::BAD_REQUEST, why),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "continue failed"),
     }
 }
 

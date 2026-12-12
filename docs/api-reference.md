@@ -66,6 +66,7 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | POST | `/api/tasks/:id/block` | `Role(Operator)` |
 | POST | `/api/tasks/:id/execute` | `Role(Operator)` |
 | POST | `/api/tasks/:id/answer` | `Role(Operator)` |
+| POST | `/api/tasks/:id/continue` | `Role(Operator)` |
 | POST | `/api/tasks/:id/cancel` | `Role(Operator)` |
 | GET | `/api/tasks/:id/changes` | `Role(Viewer)` |
 | GET | `/api/tasks/:id/calls` | `Role(Operator)` |
@@ -295,17 +296,30 @@ guidance, sent to the LLM provider, so it must not contain secrets.
     left (`can_retry` is `false`), a dependency is no longer done, or the split now breaks a limit.
   - `401` / `403` — auth / role failure.
 
+### POST `/api/tasks/:id/continue`
+
+Queue a task whose run has ended to go on with the same conversation. Offer it where the task's
+`can_continue` is true.
+
+- **Body:** `{ "text": "…" }`, where `text` is optional guidance of at most 8 KiB. It is kept in the history.
+- **Success — `202 Accepted`:** `{ "task_id": "<uuid>", "status": "queued" }`
+- **Errors:**
+  - `400 Bad Request` — the guidance is too long.
+  - `404 Not Found` — no such task.
+  - `409 Conflict` — there is nothing to continue, or dependencies are not done.
+
 ### POST `/api/tasks/:id/cancel`
 
 Take back a run that is queued or waits for dependencies, or stop a task that waits for its parts. The
-latter also cancels everything below it that has not started; a running task finishes.
+latter also cancels everything below it that has not started; a running task
+stops after its current model call.
 
 - **Auth:** `Role(Operator)`.
 - **Path parameter:** `:id` — task UUID. No body.
 - **Success — `200 OK`:** `{ "task_id": "<uuid>", "status": "cancelled" }`
 - **Errors:**
   - `404 Not Found` — no such task.
-  - `409 Conflict` — there is nothing to cancel, or the task is already running.
+  - `409 Conflict` — there is nothing to cancel.
   - `401` / `403` — auth / role failure.
 
 ### GET `/api/projects`
