@@ -53,12 +53,13 @@ This repo's binary only provisions. Each action runs once and exits. Give it the
 `[plugin.settings]`:
 
 ```sh
-D=../wyrtloom/dashboard-data
+D=$(realpath ../wyrtloom/dashboard-data)
 # Issue a single-use bootstrap enrollment key (printed to stdout):
 cargo run -- --store $D/store.db --issue-bootstrap-key
 
-# Create a fully-privileged admin (password from $WYRTLOOM_ADMIN_PASSWORD):
-WYRTLOOM_ADMIN_PASSWORD=… cargo run -- --store $D/store.db --create-admin alice
+# Create a fully-privileged admin (asks for a password), or reset a password:
+cargo run -- --store $D/store.db --create-admin alice
+cargo run -- --store $D/store.db --set-password alice
 ```
 
 **Stop `wyrtloom serve` first.** The bootstrap single-use guarantee (a per-process enroll lock)
@@ -121,6 +122,7 @@ Failure → `401` (auth) / `403` (RBAC).
 | POST   | `/api/tasks/:id/block`        | Role: Operator       |
 | POST   | `/api/tasks/:id/execute`      | Role: Operator       |
 | POST   | `/api/tasks/:id/answer`       | Role: Operator       |
+| POST   | `/api/tasks/:id/cancel`       | Role: Operator       |
 | GET    | `/api/config`                 | Role: Admin          |
 | PUT    | `/api/config`                 | Role: Admin          |
 | GET    | `/api/plugins`                | Role: Viewer         |

@@ -15,11 +15,17 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
   action rather than a server flag.
 
 ### Added
+- Split cards: questions carry the `plan` to approve, `answer` takes `approve`, and tasks carry
+  `parent` and `waiting_for`. `POST /api/tasks/:id/cancel` (Operator) is new.
+- `execute` takes `when_ready`, to run a task once its dependencies are done.
+- `--set-password <USERNAME>` resets a password. It and `--create-admin` ask for the password at the
+  terminal, unless `WYRTLOOM_ADMIN_PASSWORD` is set.
 - `POST /api/tasks/:id/answer` (Operator): answer a blocked agent so that it continues, or skip or
   stop the task. Tasks carry the open `question`.
 - Tasks carry `prompt`, `result` and `run_requested`.
 
 ### Security
+- Passwords under 8 characters are refused when provisioning. A blank one used to be accepted.
 - **Audit-chain anchoring.** The server keeps a signed high-water mark of the
   audit chain (entry count + chain head) in the persistence store and refuses to
   start if the audit file is shorter than it — detecting suffix truncation, which

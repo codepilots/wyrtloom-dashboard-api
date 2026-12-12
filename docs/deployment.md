@@ -39,7 +39,8 @@ proxy / static host (see "Serving the web SPA" below).
 
 The `wyrtloom-dashboard-api` binary only provisions: **each action runs once and exits.** Run these
 commands from this repo, with the same paths as the dashboard's `[plugin.settings]`. The examples
-assume the shipped config and `D=../wyrtloom/dashboard-data`.
+assume the shipped config and `D=$(realpath ../wyrtloom/dashboard-data)`. The path must not contain `..`, which
+is refused.
 
 > **Stop `wyrtloom serve` first.** Provisioning is a second process opening the same `store.db`.
 > The single-use bootstrap guarantee (a per-process enroll lock) and the audit hash-chain both
@@ -47,18 +48,26 @@ assume the shipped config and `D=../wyrtloom/dashboard-data`.
 
 ### Create the first admin
 
-The password is read from the `WYRTLOOM_ADMIN_PASSWORD` environment variable. Set
-it **inline** for the one invocation — do not `export` it into a long-lived or
-shared shell:
-
 ```sh
-WYRTLOOM_ADMIN_PASSWORD='choose-a-strong-password' \
-  cargo run -- --store $D/store.db --create-admin alice
+cargo run -- --store $D/store.db --create-admin alice
 ```
+
+It asks for the password twice, without showing it. At least 8 characters are needed. For scripts,
+set `WYRTLOOM_ADMIN_PASSWORD` **inline** for the one invocation; do not `export` it into a
+long-lived or shared shell.
 
 Because roles are **non-hierarchical** (Admin does not imply Operator does not
 imply Viewer), the created admin is granted **all three roles** (Viewer +
 Operator + Admin) so the account is fully operational.
+
+### Reset a password
+
+```sh
+cargo run -- --store $D/store.db --set-password alice
+```
+
+This also lifts a lockout. Sessions that are already signed in stay valid until they expire. The
+change is not in the audit log.
 
 ### Issue a single-use bootstrap enrollment key
 
@@ -108,7 +117,8 @@ The board, call log and LLM provider are the host's: see `[storage]` and `[provi
 | Flag | Purpose |
 |------|---------|
 | `--issue-bootstrap-key` | Issue a single-use bootstrap key, print it, exit. |
-| `--create-admin <USERNAME>` | Create an admin (password from `$WYRTLOOM_ADMIN_PASSWORD`), exit. |
+| `--create-admin <USERNAME>` | Create an admin, exit. Asks for the password, unless `$WYRTLOOM_ADMIN_PASSWORD` is set. |
+| `--set-password <USERNAME>` | Replace a user's password, read in the same way, exit. |
 | `--audit-anchor-enroll` | Once only: anchor an existing audit file that has no anchor yet, exit. Also needs `--session-key-file` and `--audit-file`. |
 | `--store <PATH>` | The dashboard's store. Default `store.db`. |
 | `--session-key-file <PATH>`, `--audit-file <PATH>` | Used only by `--audit-anchor-enroll`. |

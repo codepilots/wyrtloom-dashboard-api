@@ -128,3 +128,35 @@ fn create_admin_does_not_grow_audit_file() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn passwords_can_be_changed_but_not_to_a_blank_or_short_one() {
+    use wyrtloom_core::users::UserDirectory;
+    let dir = temp_dir("password");
+    let store = dir.join("store.db");
+    let run = |action: &str, user: &str, password: &str| {
+        let out = Command::new(BIN)
+            .arg("--store")
+            .arg(&store)
+            .args([action, user])
+            .env("WYRTLOOM_ADMIN_PASSWORD", password)
+            .output()
+            .expect("run provisioning binary");
+        out.status.success()
+    };
+    let logs_in = |password: &str| {
+        let store = wyrtloom_store_sqlite::SqliteStore::open(store.to_str().unwrap()).unwrap();
+        let users = wyrtloom_users::UserStore::new(std::sync::Arc::new(store)).unwrap();
+        users.authenticate("alice", password).is_ok()
+    };
+    assert!(!run("--create-admin", "alice", ""), "a blank password is refused");
+    assert!(run("--create-admin", "alice", "first-password"));
+    assert!(!run("--set-password", "alice", "        "));
+    assert!(!run("--set-password", "alice", "short"));
+    assert!(!run("--set-password", "bob", "second-password"), "no such user");
+    assert!(logs_in("first-password"));
+    assert!(run("--set-password", "alice", "second-password"));
+    assert!(logs_in("second-password") && !logs_in("first-password"));
+
+    fs::remove_dir_all(&dir).ok();
+}

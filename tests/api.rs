@@ -538,6 +538,7 @@ async fn answering_a_blocked_agent() {
             reason: "which base?".into(),
             can_retry,
             asked_at: wyrtloom_core::types::Timestamp::now(),
+            plan: None,
         };
         let q = question.id;
         board.ask(id, "agent".into(), question, Checkpoint::new("SAVED-TURN")).unwrap();
@@ -581,4 +582,77 @@ async fn answering_a_blocked_agent() {
     assert_eq!(status_of(h.router(), post(uuid::Uuid::new_v4(), skip.clone(), &op)).await, StatusCode::NOT_FOUND);
     assert_eq!(status_of(h.router(), post(id, skip, &op)).await, StatusCode::OK);
     assert_eq!(board.get(id).unwrap().state, TaskState::Done);
+}
+
+#[tokio::test]
+async fn approving_a_split_and_cancelling_it() {
+    use serde_json::json;
+    use wyrtloom_core::kanban::{Limits, Part, Plan};
+    let h = Harness::new();
+    h.create_user("op", "pw-operator-1", vec![Role::Operator]);
+    h.create_user("view", "pw-viewer-11", vec![Role::Viewer]);
+    let token = |name: &str, pw: &str, role, nonce: &str| {
+        let user = h.state.inner.users.authenticate(name, pw).unwrap();
+        h.mint_token(&user.id, vec![role], state::now_unix() + 600, nonce)
+    };
+    let op = token("op", "pw-operator-1", Role::Operator, "n-split-op");
+    let viewer = token("view", "pw-viewer-11", Role::Viewer, "n-split-view");
+    let board = h.state.inner.board.clone();
+    let post = |id: uuid::Uuid, action: &str, body: serde_json::Value, token: &str| {
+        let path = format!("/api/tasks/{id}/{action}");
+        h.signed_request("POST", &path, body.to_string().as_bytes(), Some(token))
+    };
+    let proposed = |max_cards| {
+        let id = board
+            .create(NewTask { title: "whole".into(), actor: "a".into(), depends_on: vec![] })
+            .unwrap();
+        for s in [TaskState::Todo, TaskState::Ready, TaskState::Running] {
+            board.transition(id, s, "agent".into(), None).unwrap();
+        }
+        let part = Part { title: "A".into(), prompt: "PART-PROMPT".into() };
+        let question = Question {
+            id: uuid::Uuid::new_v4(),
+            reason: "split?".into(),
+            can_retry: true,
+            asked_at: wyrtloom_core::types::Timestamp::now(),
+            plan: Some(Plan {
+                parts: vec![part],
+                limits: Limits { max_depth: 3, max_parts: 5, max_cards },
+            }),
+        };
+        let q = question.id;
+        board.ask(id, "agent".into(), question, Checkpoint::new("p")).unwrap();
+        (id, json!({ "question_id": q, "action": "approve" }))
+    };
+
+    let (id, approve) = proposed(1);
+    let get = h.signed_request("GET", &format!("/api/tasks/{id}"), b"", Some(&viewer));
+    let (_, task) = body_json(h.router(), get).await;
+    assert_eq!(task["question"]["plan"]["parts"][0]["prompt"], "PART-PROMPT");
+
+    assert_eq!(status_of(h.router(), post(id, "answer", approve.clone(), &viewer)).await, StatusCode::FORBIDDEN);
+    let (status, body) = body_json(h.router(), post(id, "answer", approve.clone(), &op)).await;
+    assert_eq!((status, body["status"].as_str()), (StatusCode::ACCEPTED, Some("split")));
+    assert_eq!(status_of(h.router(), post(id, "answer", approve, &op)).await, StatusCode::CONFLICT);
+    let child = board.next_run().unwrap().unwrap();
+    assert_eq!((child.parent, child.prompt.as_deref()), (Some(id), Some("PART-PROMPT")));
+
+    assert_eq!(status_of(h.router(), post(id, "cancel", json!({}), &viewer)).await, StatusCode::FORBIDDEN);
+    assert_eq!(status_of(h.router(), post(id, "cancel", json!({}), &op)).await, StatusCode::OK);
+    assert!(board.next_run().unwrap().is_none());
+    assert_eq!(status_of(h.router(), post(id, "cancel", json!({}), &op)).await, StatusCode::CONFLICT);
+    assert_eq!(
+        status_of(h.router(), post(uuid::Uuid::new_v4(), "cancel", json!({}), &op)).await,
+        StatusCode::NOT_FOUND
+    );
+
+    // A run that waits for a dependency, and one that need not.
+    let after = board
+        .create(NewTask { title: "after".into(), actor: "a".into(), depends_on: vec![id] })
+        .unwrap();
+    let (status, body) =
+        body_json(h.router(), post(after, "execute", json!({ "when_ready": true }), &op)).await;
+    assert_eq!((status, body["status"].as_str()), (StatusCode::ACCEPTED, Some("waiting")));
+    board.transition(id, TaskState::Done, "human:a".into(), None).unwrap();
+    assert_eq!(board.next_run().unwrap().unwrap().id, after);
 }

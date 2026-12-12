@@ -205,8 +205,11 @@ Two one-shot subcommands perform their action and exit:
 - **`--issue-bootstrap-key`** — issues a **single-use** enrollment key, prints it
   to stdout **once**, and only its hash is stored by the scheme. Give it to one
   client for `POST /api/enroll`.
-- **`--create-admin <username>`** — reads the password from
-  `$WYRTLOOM_ADMIN_PASSWORD` and creates a user granted **all three roles**
+- **`--set-password <username>`** — replaces a password without asking for the old one, so write
+  access to the store is enough to take over an account. It does not end existing sessions and is
+  not recorded in the audit log.
+- **`--create-admin <username>`** — asks for the password (or reads
+  `$WYRTLOOM_ADMIN_PASSWORD`; at least 8 characters) and creates a user granted **all three roles**
   (Viewer + Operator + Admin) because roles are non-hierarchical.
 
 ---
@@ -255,8 +258,8 @@ Two one-shot subcommands perform their action and exit:
   the audit hash-chain. Its compromise lets an attacker
   forge sessions **and** rewrite the audit log. Protect this file (0600, restricted
   host, backups treated as secrets).
-- **`$WYRTLOOM_ADMIN_PASSWORD` lives in the provisioning process env.** It is read
-  by `--create-admin`. Set it **inline** for the one-shot
+- **`$WYRTLOOM_ADMIN_PASSWORD` lives in the provisioning process env** if it is used
+  instead of the prompt. Set it **inline** for the one-shot
   invocation; do not `export` it into a long-lived shell or shared environment.
 - **Browser clients cannot hold a signing key like native clients can.** A web
   SPA must use a **non-extractable WebCrypto** P-256 key and **low-s normalize**

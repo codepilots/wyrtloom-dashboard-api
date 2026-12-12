@@ -42,16 +42,41 @@ struct Cli {
     #[arg(long, group = "action")]
     issue_bootstrap_key: bool,
 
-    /// Create an admin with this username; the password is read from
-    /// $WYRTLOOM_ADMIN_PASSWORD.
+    /// Create an admin with this username. Asks for the password, or takes it from
+    /// $WYRTLOOM_ADMIN_PASSWORD if that is set.
     #[arg(long, group = "action", value_name = "USERNAME")]
     create_admin: Option<String>,
+
+    /// Give an existing user a new password, read in the same way.
+    #[arg(long, group = "action", value_name = "USERNAME")]
+    set_password: Option<String>,
 
     /// Accept an existing audit log that has no anchor yet, and anchor it as it
     /// stands. Use once, and only for a log you trust: a missing anchor is also
     /// what an attacker who deleted it would leave behind.
     #[arg(long, group = "action")]
     audit_anchor_enroll: bool,
+}
+
+const MIN_PASSWORD_CHARS: usize = 8;
+
+/// The password from the environment, or typed twice at the terminal.
+fn read_password() -> Result<String> {
+    let password = match std::env::var("WYRTLOOM_ADMIN_PASSWORD") {
+        Ok(password) => password,
+        Err(_) => {
+            let typed = rpassword::prompt_password("New password (not shown): ")
+                .context("no terminal to ask on; set WYRTLOOM_ADMIN_PASSWORD")?;
+            let again = rpassword::prompt_password("Same password again: ")?;
+            anyhow::ensure!(typed == again, "the two passwords differ; nothing was changed");
+            typed
+        }
+    };
+    anyhow::ensure!(
+        password.trim().chars().count() >= MIN_PASSWORD_CHARS,
+        "the password must have at least {MIN_PASSWORD_CHARS} characters; nothing was changed"
+    );
+    Ok(password)
 }
 
 fn main() -> Result<()> {
@@ -81,11 +106,10 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if let Some(username) = cli.create_admin {
-        let password = std::env::var("WYRTLOOM_ADMIN_PASSWORD")
-            .context("set WYRTLOOM_ADMIN_PASSWORD to the new admin's password")?;
+        let password = read_password()?;
         // Roles are explicit with NO hierarchy (Admin does not imply Viewer), so a
         // bootstrap admin is granted all three roles to be fully operational.
-        match UserStore::new(store).context("initialising user directory")?.create(NewUser {
+        match UserStore::new(store.clone()).context("initialising user directory")?.create(NewUser {
             username: username.clone(),
             password,
             roles: vec![Role::Viewer, Role::Operator, Role::Admin],
@@ -96,6 +120,14 @@ fn main() -> Result<()> {
             }
             Err(e) => return Err(anyhow::anyhow!("creating admin: {e}")),
         }
+    }
+    if let Some(username) = cli.set_password {
+        let users = UserStore::new(store).context("initialising user directory")?;
+        users.get(&username).map_err(|e| anyhow::anyhow!("user '{username}': {e}"))?;
+        users
+            .set_password(&username, &read_password()?)
+            .map_err(|e| anyhow::anyhow!("setting the password: {e}"))?;
+        eprintln!("[provision] password of '{username}' changed");
     }
     Ok(())
 }

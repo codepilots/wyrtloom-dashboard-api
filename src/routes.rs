@@ -104,6 +104,12 @@ pub fn route_table() -> Vec<RouteSpec> {
             handler: post(answer_task),
         },
         RouteSpec {
+            method: "POST",
+            path: "/api/tasks/:id/cancel",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: post(cancel_task),
+        },
+        RouteSpec {
             method: "GET",
             path: "/api/config",
             auth: RequiredAuth::Role(Role::Admin),
@@ -224,6 +230,9 @@ pub struct BlockBody {
 pub struct ExecuteTaskBody {
     #[serde(default)]
     pub prompt: Option<String>,
+    /// If dependencies are unfinished, run once they are done instead of refusing.
+    #[serde(default)]
+    pub when_ready: bool,
 }
 
 /// A person's answer to a blocked agent. `text` goes with `guide` only.
@@ -242,6 +251,8 @@ pub enum AnswerAction {
     Retry,
     Skip,
     Stop,
+    /// Create and run the cards of the plan the question carries.
+    Approve,
 }
 
 #[derive(Deserialize)]
@@ -435,9 +446,18 @@ async fn execute_task(
     Json(body): Json<ExecuteTaskBody>,
 ) -> Response {
     let prompt = body.prompt.filter(|p| !p.trim().is_empty());
-    match state.inner.board.request_run(id, actor_of(&ctx), prompt) {
+    let board = &state.inner.board;
+    let requested = if body.when_ready {
+        board.run_when_ready(id, actor_of(&ctx), prompt)
+    } else {
+        board.request_run(id, actor_of(&ctx), prompt)
+    };
+    match requested {
         Ok(()) => {
-            (StatusCode::ACCEPTED, Json(json!({ "task_id": id, "status": "queued" }))).into_response()
+            // The task itself says which: a dependency may finish at any moment.
+            let waiting = body.when_ready && board.get(id).is_ok_and(|t| t.run_when_ready);
+            let status = if waiting { "waiting" } else { "queued" };
+            (StatusCode::ACCEPTED, Json(json!({ "task_id": id, "status": status }))).into_response()
         }
         Err(KanbanError::NotFound(_)) => err(StatusCode::NOT_FOUND, "task not found"),
         Err(KanbanError::DependenciesNotDone) => {
@@ -467,6 +487,9 @@ async fn answer_task(
         }
         (AnswerAction::Skip, None) => (HumanResponse::Chose("skip".into()), StatusCode::OK, "done"),
         (AnswerAction::Stop, None) => (HumanResponse::Stop, StatusCode::OK, "stopped"),
+        (AnswerAction::Approve, None) => {
+            (HumanResponse::Chose("approve".into()), StatusCode::ACCEPTED, "split")
+        }
         _ => return err(StatusCode::BAD_REQUEST, "text is required for guide, and only for guide"),
     };
     match state.inner.board.answer(id, body.question_id, actor_of(&ctx), answer) {
@@ -479,8 +502,28 @@ async fn answer_task(
         Err(KanbanError::DependenciesNotDone) => {
             err(StatusCode::CONFLICT, "task dependencies are not all done")
         }
+        Err(e @ KanbanError::PlanRefused(_)) => err(StatusCode::CONFLICT, &e.to_string()),
         Err(KanbanError::InvalidAnswer(why)) => err(StatusCode::BAD_REQUEST, why),
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "answer failed"),
+    }
+}
+
+/// Take back a run that has not started, or stop a task that waits for its parts,
+/// with everything below it.
+async fn cancel_task(
+    State(state): State<AppState>,
+    Path(id): Path<uuid::Uuid>,
+    Extension(ctx): Extension<AuthContext>,
+) -> Response {
+    match state.inner.board.cancel(id, actor_of(&ctx)) {
+        Ok(()) => {
+            (StatusCode::OK, Json(json!({ "task_id": id, "status": "cancelled" }))).into_response()
+        }
+        Err(KanbanError::NotFound(_)) => err(StatusCode::NOT_FOUND, "task not found"),
+        Err(KanbanError::NothingToCancel) => {
+            err(StatusCode::CONFLICT, "there is nothing to cancel; a running task cannot be stopped")
+        }
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "cancel failed"),
     }
 }
 
