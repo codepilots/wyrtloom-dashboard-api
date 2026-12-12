@@ -11,6 +11,7 @@ wyrtloom-core         = { path = "../wyrtloom/crates/core" }
 plugin-kanban-sqlite  = { path = "../wyrtloom/crates/plugin-kanban-sqlite" }
 plugin-logger-sqlite  = { path = "../wyrtloom/crates/plugin-logger-sqlite" }
 plugin-provider-ollama = { path = "../wyrtloom/crates/plugin-provider-ollama" }
+wyrtloom-provider-nous = { path = "../wyrtloom-provider-nous" }
 wyrtloom-store-sqlite = { path = "../wyrtloom-store-sqlite" }
 wyrtloom-users        = { path = "../wyrtloom-users" }
 wyrtloom-clientauth-tofu = { path = "../wyrtloom-clientauth-tofu" }

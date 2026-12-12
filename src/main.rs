@@ -41,6 +41,7 @@ use wyrtloom_core::users::{AuthError, NewUser, Role, UserDirectory};
 use plugin_kanban_sqlite::SqliteKanbanBoard;
 use plugin_logger_sqlite::SqliteCallLogger;
 use plugin_provider_ollama::OllamaProvider;
+use wyrtloom_provider_nous::NousProvider;
 use tokio::sync::Semaphore;
 use wyrtloom_clientauth_tofu::TofuClientAuth;
 use wyrtloom_store_sqlite::SqliteStore;
@@ -150,14 +151,13 @@ fn build_execution_provider(cfg_path: &str)
     if cfg.provider.base_url.trim().is_empty() {
         return (None, None);
     }
-    let base_url = cfg.provider.base_url.clone();
     let model = cfg.provider.model.clone();
-    match OllamaProvider::new(base_url) {
+    match provider_from(&cfg.provider) {
         Ok(provider) => {
             let mut profile = TaskProfile::default_v01();
             profile.model = model.clone();
             profile.provider = cfg.provider.name.clone();
-            (Some(Arc::new(provider) as Arc<dyn LlmProvider>), Some(profile))
+            (Some(provider), Some(profile))
         }
         Err(e) => {
             eprintln!("[boot] provider not usable, execution disabled: {e}");
@@ -165,6 +165,20 @@ fn build_execution_provider(cfg_path: &str)
         }
     }
 }
+
+/// The provider `[provider] name` asks for. An unknown name is an error: guessing
+/// would send prompts to a service the operator did not choose.
+fn provider_from(
+    section: &wyrtloom_config::ProviderSection,
+) -> std::result::Result<Arc<dyn LlmProvider>, String> {
+    match section.name.as_str() {
+        "ollama" => Ok(Arc::new(OllamaProvider::new(section.base_url.clone())?)),
+        // Key from NOUS_API_KEY; only ever sent to the hosted endpoint or loopback.
+        "nous" => Ok(Arc::new(NousProvider::from_env_at(&section.base_url)?)),
+        other => Err(format!("unknown provider '{other}' (expected 'ollama' or 'nous')")),
+    }
+}
+
 /// Full serve path. Provider + profile are built synchronously in `main`
 /// (outside the async runtime) and threaded in — see `build_execution_provider`.
 async fn run(
@@ -487,4 +501,28 @@ fn num_cpus() -> usize {
         .map(|n| n.get())
         .unwrap_or(1)
         .max(1)
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::provider_from;
+    use wyrtloom_config::ProviderSection;
+
+    fn section(name: &str, base_url: &str) -> ProviderSection {
+        ProviderSection { name: name.into(), base_url: base_url.into(), model: "m".into() }
+    }
+
+    #[test]
+    fn provider_is_chosen_by_name() {
+        assert!(provider_from(&section("ollama", "http://localhost:11434")).is_ok());
+        let err = provider_from(&section("other", "http://localhost:11434")).err().unwrap();
+        assert!(err.contains("unknown provider 'other'"), "{err}");
+    }
+
+    #[test]
+    fn nous_key_is_not_sent_to_a_configured_foreign_host() {
+        // Refused before the key is read, so this holds with or without one set.
+        let err = provider_from(&section("nous", "https://evil.example/v1")).err().unwrap();
+        assert!(err.contains("refusing this base_url"), "{err}");
+    }
 }

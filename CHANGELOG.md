@@ -4,6 +4,13 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
 
 ## [Unreleased]
 
+### Added
+- The execute route uses the provider named by `[provider] name`: `ollama`, or `nous` with
+  its key in `NOUS_API_KEY`. Previously every name got the Ollama client. An unknown name
+  now disables execution (503) instead.
+- `NOUS_API_KEY` is only sent to the hosted Nous endpoint or loopback, so `PUT /api/config`
+  cannot redirect it to another server.
+
 ### Security
 - **Audit-chain anchoring.** The server keeps a signed high-water mark of the
   audit chain (entry count + chain head) in the persistence store and refuses to
