@@ -121,6 +121,7 @@ impl Dashboard {
                 users: self.users.clone(),
                 clients: self.clients.clone(),
                 board: core.board,
+                workspace: core.workspace,
                 calls: core.calls,
                 security: self.security.clone(),
                 // Cap concurrent argon2 verifications to the CPU count (min 1).
@@ -128,6 +129,7 @@ impl Dashboard {
                 // 5-token burst, refilling 1 token/sec per IP for /login + /enroll.
                 rate_limiter: Arc::new(RateLimiter::new(5.0, 1.0)),
                 config_path: core.config_path,
+                config_lock: Default::default(),
             }),
         };
         state
@@ -235,7 +237,7 @@ fn is_loopback(ip: IpAddr) -> bool {
 /// never with a wildcard or request-mirroring origin.
 fn build_cors(origins: &[String]) -> Result<CorsLayer> {
     let base = CorsLayer::new()
-        .allow_methods([Method::GET, Method::POST, Method::PUT])
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([
             axum::http::header::AUTHORIZATION,
             axum::http::header::CONTENT_TYPE,

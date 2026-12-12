@@ -67,6 +67,14 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | POST | `/api/tasks/:id/execute` | `Role(Operator)` |
 | POST | `/api/tasks/:id/answer` | `Role(Operator)` |
 | POST | `/api/tasks/:id/cancel` | `Role(Operator)` |
+| GET | `/api/tasks/:id/changes` | `Role(Viewer)` |
+| POST | `/api/tasks/:id/merge` | `Role(Operator)` |
+| GET | `/api/projects` | `Role(Viewer)` |
+| POST | `/api/projects` | `Role(Admin)` |
+| PUT | `/api/projects/:name` | `Role(Admin)` |
+| DELETE | `/api/projects/:name` | `Role(Admin)` |
+| GET | `/api/workspace` | `Role(Admin)` |
+| POST | `/api/workspace/enable` | `Role(Admin)` |
 | GET | `/api/config` | `Role(Admin)` |
 | PUT | `/api/config` | `Role(Admin)` |
 | GET | `/api/plugins` | `Role(Viewer)` |
@@ -298,6 +306,58 @@ latter also cancels everything below it that has not started; a running task fin
   - `404 Not Found` — no such task.
   - `409 Conflict` — there is nothing to cancel, or the task is already running.
   - `401` / `403` — auth / role failure.
+
+### GET `/api/projects`
+
+- **Auth:** `Role(Viewer)`.
+- **Success — `200 OK`:** `{ "projects": ["<name>", …] }`, empty if none are set up. Use a name in
+  `POST /api/tasks` as `"work": { "project": "<name>", "files": ["src/a.rs"], "reads": ["docs"] }`.
+  An unknown project or an unusable path is refused with `400`.
+
+### POST `/api/projects`, PUT and DELETE `/api/projects/:name`
+
+Add, edit or remove a project. It applies at once and is saved to `wyrtloom.toml`.
+
+- **Auth:** `Role(Admin)`.
+- **Body:** `{ "name", "path", "base" }` to add (`base` defaults to `main`); `{ "path", "base" }` to edit;
+  none to remove.
+- **Success — `200 OK`:** `{ "ok": true }`
+- **Errors:** `400` — the name, path, repository or branch cannot be used, and the message says why;
+  `404` — no such project; `409` — the name is taken, a card is using the project, or projects are
+  turned off.
+
+### GET `/api/workspace`
+
+- **Auth:** `Role(Admin)`, as it shows paths on the server.
+- **Success — `200 OK`:** `{ "enabled", "restart_needed", "projects": [{ "name", "path", "base",
+  "active", "open_cards", "in_use" }] }`. A project is not `active` if the file was edited since the start.
+
+### POST `/api/workspace/enable`
+
+Allow Git and enable the workspace plugin in the config. Restart the host for it to take effect.
+
+- **Auth:** `Role(Admin)`. No body.
+- **Errors:** `409` — the config has no plugin for it.
+
+### GET `/api/tasks/:id/changes`
+
+What a task would change, while its question has `changes`.
+
+- **Auth:** `Role(Viewer)`. The diff shows project files to every viewer.
+- **Success — `200 OK`:** `{ "commit", "files": [...], "diff", "truncated" }`. The diff is model output:
+  show it as text. Characters that a reader would not see are spelt out, as in `⟨U+202E⟩`.
+- **Errors:** `404` — no such task; `409` — it has no changes to show, or its branch was altered.
+
+### POST `/api/tasks/:id/merge`
+
+Merge those changes into the project's `wyrtloom/main` and mark the task done. To send them back or
+discard them, use `answer` with `guide` or `stop`.
+
+- **Auth:** `Role(Operator)`.
+- **Body:** `{ "question_id": "<uuid>" }`, so that only the changes that were shown are merged.
+- **Success — `200 OK`:** `{ "task_id": "<uuid>", "status": "merged" }`
+- **Errors:** `404` — no such task; `409` — the question is closed or has no changes, or the changes
+  conflict, or the branch has moved or is checked out. The message says which.
 
 ### GET `/api/config`
 

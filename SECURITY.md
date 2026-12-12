@@ -198,6 +198,13 @@ board, a **read-only** view of the call log and the config path. It is never giv
 or key: `POST /api/tasks/:id/execute` (Operator) only records a run request on the board. It does
 share the host's process, so this is a boundary in the code, not between processes.
 
+It is also lent the workspace, if projects are set up. Viewers can read the diffs of tasks, and so parts
+of the projects. Operators can choose which committed files a task sends to the provider, and merge into
+`wyrtloom/main`, but into no other branch. Managing projects takes an Admin, who
+can name any repository that the host's user can open. Each change is in the audit log with who made it.
+`POST /api/workspace/enable` allows Git in the config, which an Admin could already do with
+`PUT /api/config`, and takes effect only at the next start.
+
 ### Provisioning
 
 Two one-shot subcommands perform their action and exit:

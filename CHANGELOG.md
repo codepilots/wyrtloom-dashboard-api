@@ -15,6 +15,11 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
   action rather than a server flag.
 
 ### Added
+- Managing projects (Admin): add, edit and remove them while the host runs, and turn them on for the next
+  start. The config file keeps its comments, and every change is in the audit log.
+- Project files: `POST /api/tasks` takes `work` (project, files, reads). `GET /api/projects`,
+  `GET /api/tasks/:id/changes` (a diff with invisible characters spelt out) and
+  `POST /api/tasks/:id/merge` (Operator) are new. The contract version is now 0.2.0.
 - Split cards: questions carry the `plan` to approve, `answer` takes `approve`, and tasks carry
   `parent` and `waiting_for`. `POST /api/tasks/:id/cancel` (Operator) is new.
 - `execute` takes `when_ready`, to run a task once its dependencies are done.

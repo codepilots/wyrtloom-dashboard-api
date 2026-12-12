@@ -10,7 +10,7 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put, MethodRouter};
+use axum::routing::{delete, get, post, put, MethodRouter};
 use axum::{Extension, Json, Router};
 
 use serde::{Deserialize, Serialize};
@@ -18,8 +18,11 @@ use serde_json::json;
 
 use wyrtloom_core::client_auth::EnrollmentRequest;
 use wyrtloom_core::escalation::HumanResponse;
-use wyrtloom_core::kanban::{BlockReason, BlockedBy, KanbanError, NewTask, TaskQuery, TaskState};
+use wyrtloom_core::kanban::{
+    BlockReason, BlockedBy, KanbanError, NewTask, Task, TaskQuery, TaskState, Work,
+};
 use wyrtloom_core::users::Role;
+use wyrtloom_core::workspace::{self, Branch, MergeError, Project, WorkspaceError};
 
 use crate::auth::{enforce, AuthContext, RequiredAuth};
 use crate::session::{self, SessionPayload};
@@ -108,6 +111,54 @@ pub fn route_table() -> Vec<RouteSpec> {
             path: "/api/tasks/:id/cancel",
             auth: RequiredAuth::Role(Role::Operator),
             handler: post(cancel_task),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/tasks/:id/changes",
+            auth: RequiredAuth::Role(Role::Viewer),
+            handler: get(task_changes),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/tasks/:id/merge",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: post(merge_task),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/projects",
+            auth: RequiredAuth::Role(Role::Viewer),
+            handler: get(projects),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/projects",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(add_project),
+        },
+        RouteSpec {
+            method: "PUT",
+            path: "/api/projects/:name",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: put(edit_project),
+        },
+        RouteSpec {
+            method: "DELETE",
+            path: "/api/projects/:name",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: delete(remove_project),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/workspace",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: get(get_workspace),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/workspace/enable",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(enable_workspace),
         },
         RouteSpec {
             method: "GET",
@@ -210,6 +261,23 @@ pub struct CreateTaskBody {
     pub title: String,
     #[serde(default)]
     pub depends_on: Vec<uuid::Uuid>,
+    /// Project files the task works on, if any.
+    #[serde(default)]
+    pub work: Option<Work>,
+}
+
+/// A project's details. Its name is not among them: cards refer to it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditProjectBody {
+    pub path: String,
+    pub base: String,
+}
+
+/// Names the question, so that only the changes that were shown are merged.
+#[derive(Deserialize)]
+pub struct MergeTaskBody {
+    pub question_id: uuid::Uuid,
 }
 
 #[derive(Deserialize)]
@@ -383,13 +451,21 @@ async fn create_task(
     Json(body): Json<CreateTaskBody>,
 ) -> Response {
     let actor = actor_of(&ctx);
+    if let Some(work) = &body.work {
+        let projects = state.inner.workspace.as_ref().map_or(vec![], |w| w.projects());
+        if !projects.contains(&work.project) {
+            return err(StatusCode::BAD_REQUEST, "there is no such project");
+        }
+    }
     let new = NewTask {
         title: body.title,
         actor,
         depends_on: body.depends_on,
+        work: body.work,
     };
     match state.inner.board.create(new) {
         Ok(id) => (StatusCode::CREATED, Json(json!({ "id": id }))).into_response(),
+        Err(KanbanError::InvalidWork(why)) => err(StatusCode::BAD_REQUEST, why),
         Err(_) => err(StatusCode::BAD_REQUEST, "task creation failed"),
     }
 }
@@ -527,6 +603,258 @@ async fn cancel_task(
     }
 }
 
+async fn projects(State(state): State<AppState>) -> Response {
+    let projects = state.inner.workspace.as_ref().map_or(vec![], |w| w.projects());
+    (StatusCode::OK, Json(json!({ "projects": projects }))).into_response()
+}
+
+/// The projects as configured, with where they are, and how many cards use them.
+async fn get_workspace(State(state): State<AppState>) -> Response {
+    let Ok(cfg) = wyrtloom_config::load(&state.inner.config_path) else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "config load failed");
+    };
+    let Ok(tasks) = state.inner.board.list(&TaskQuery::default()) else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "board listing failed");
+    };
+    let running = state.inner.workspace.as_ref().map(|w| w.projects());
+    let projects: Vec<_> = cfg
+        .projects
+        .iter()
+        .map(|p| {
+            let cards = || tasks.iter().filter(|t| works_on(t, &p.name));
+            let open = |t: &&Task| !matches!(t.state, TaskState::Done | TaskState::Archived);
+            json!({
+                "name": p.name,
+                "path": p.path,
+                "base": p.base,
+                // Not if the file was edited since the host started.
+                "active": running.as_ref().is_some_and(|names| names.contains(&p.name)),
+                "open_cards": cards().filter(open).count(),
+                "in_use": cards().any(in_use),
+            })
+        })
+        .collect();
+    let body = json!({
+        "enabled": running.is_some(),
+        "restart_needed": running.is_none() && wyrtloom_config::workspace_enabled(&cfg),
+        "projects": projects,
+    });
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+fn works_on(task: &Task, project: &str) -> bool {
+    task.work.as_ref().is_some_and(|w| w.project == project)
+}
+
+/// Whether the card has work on a branch that it will go on from, or is about to.
+fn in_use(task: &Task) -> bool {
+    task.holds_files
+        || task.run_requested
+        || task.run_when_ready
+        || task.state == TaskState::Running
+}
+
+/// Let cards work on projects from the next start on. Boot grants capabilities, so
+/// this cannot take effect before.
+async fn enable_workspace(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+) -> Response {
+    let _changing = lock_config(&state);
+    let path = &state.inner.config_path;
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "config load failed");
+    };
+    let text = match wyrtloom_config::with_workspace(&text) {
+        Ok(text) => text,
+        Err(e) => return err(StatusCode::CONFLICT, &e.to_string()),
+    };
+    if wyrtloom_config::write(path, &text).is_err() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "config save failed");
+    }
+    audit_change(&state, &ctx, "allowed Git and enabled projects in the config");
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+async fn add_project(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(new): Json<Project>,
+) -> Response {
+    let what = format!("added project '{}' at {}", new.name, new.path);
+    change_projects(state, ctx, what, move |projects, _| {
+        if projects.iter().any(|p| p.name == new.name) {
+            return Err((StatusCode::CONFLICT, "there is already a project with that name".into()));
+        }
+        projects.push(new);
+        Ok(())
+    })
+    .await
+}
+
+async fn edit_project(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(name): Path<String>,
+    Json(body): Json<EditProjectBody>,
+) -> Response {
+    let what = format!("set project '{name}' to {} at {}", body.base, body.path);
+    change_projects(state, ctx, what, move |projects, tasks| {
+        let at = idle_project(projects, tasks, &name)?;
+        projects[at] = Project { name, path: body.path, base: body.base };
+        Ok(())
+    })
+    .await
+}
+
+/// Take a project off the list. The repository and its branches stay as they are.
+async fn remove_project(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(name): Path<String>,
+) -> Response {
+    change_projects(state, ctx, format!("removed project '{name}'"), move |projects, tasks| {
+        let at = idle_project(projects, tasks, &name)?;
+        projects.remove(at);
+        Ok(())
+    })
+    .await
+}
+
+type Refusal = (StatusCode, String);
+
+/// Where the project is, if no card is in the middle of working on it.
+fn idle_project(projects: &[Project], tasks: &[Task], name: &str) -> Result<usize, Refusal> {
+    let Some(at) = projects.iter().position(|p| p.name == name) else {
+        return Err((StatusCode::NOT_FOUND, "there is no such project".into()));
+    };
+    match tasks.iter().find(|t| works_on(t, name) && in_use(t)) {
+        Some(task) => Err((
+            StatusCode::CONFLICT,
+            format!("the card '{}' is using it; finish, cancel or stop that first", task.title),
+        )),
+        None => Ok(at),
+    }
+}
+
+/// Change the list of projects, in the config file and for the running host.
+async fn change_projects(
+    state: AppState,
+    ctx: AuthContext,
+    what: String,
+    change: impl FnOnce(&mut Vec<Project>, &[Task]) -> Result<(), Refusal> + Send + 'static,
+) -> Response {
+    let Some(workspace) = state.inner.workspace.clone() else {
+        return err(StatusCode::CONFLICT, "projects are turned off");
+    };
+    let st = state.clone();
+    // Runs Git, which must not hold up other requests.
+    let changed = tokio::task::spawn_blocking(move || -> Result<(), Refusal> {
+        let failed = |what: &str| (StatusCode::INTERNAL_SERVER_ERROR, what.to_string());
+        let refused = |why: String| (StatusCode::BAD_REQUEST, workspace::mark_invisible(&why));
+        let _changing = lock_config(&st);
+        let path = &st.inner.config_path;
+        let text = std::fs::read_to_string(path).map_err(|_| failed("config load failed"))?;
+        let old = wyrtloom_config::from_str(&text).map_err(|_| failed("config load failed"))?;
+        let tasks = st.inner.board.list(&TaskQuery::default());
+        let tasks = tasks.map_err(|_| failed("board listing failed"))?;
+
+        let mut projects = old.projects.clone();
+        change(&mut projects, &tasks)?;
+        let text = wyrtloom_config::with_projects(&text, &projects)
+            .map_err(|e| refused(e.to_string()))?;
+        // First the host, which checks that the repositories can be used.
+        workspace.set_projects(&projects).map_err(|e| refused(e.to_string()))?;
+        if wyrtloom_config::write(path, &text).is_err() {
+            let _ = workspace.set_projects(&old.projects);
+            return Err(failed("config save failed"));
+        }
+        Ok(())
+    })
+    .await;
+    match changed {
+        Ok(Ok(())) => {
+            audit_change(&state, &ctx, &what);
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        }
+        Ok(Err((status, why))) => err(status, &why),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "the change failed"),
+    }
+}
+
+fn lock_config(state: &AppState) -> std::sync::MutexGuard<'_, ()> {
+    state.inner.config_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn audit_change(state: &AppState, ctx: &AuthContext, what: &str) {
+    state.inner.security.record_decision(true, format!("{} {what}", actor_of(ctx)));
+}
+
+/// What the task would change, while it waits for that to be merged.
+async fn task_changes(State(state): State<AppState>, Path(id): Path<uuid::Uuid>) -> Response {
+    let Ok(task) = state.inner.board.get(id) else {
+        return err(StatusCode::NOT_FOUND, "task not found");
+    };
+    let proposal = task.question.and_then(|q| q.changes);
+    let (Some(proposal), Some(work), Some(workspace)) =
+        (proposal, task.work, state.inner.workspace.clone())
+    else {
+        return err(StatusCode::CONFLICT, "the task has no changes to show");
+    };
+    let branch = Branch { project: work.project, card: id, parent: None };
+    // Runs Git, which must not hold up other requests.
+    match tokio::task::spawn_blocking(move || workspace.changes(&branch)).await {
+        Ok(Ok(Some(mut changes))) if changes.commit == proposal.commit => {
+            // The diff is model output: a reader must see everything that is in it.
+            changes.diff = workspace::mark_invisible(&changes.diff);
+            for file in &mut changes.files {
+                *file = workspace::mark_invisible(file);
+            }
+            (StatusCode::OK, Json(changes)).into_response()
+        }
+        Ok(Ok(_)) => err(StatusCode::CONFLICT, "the branch is no longer as the agent left it"),
+        _ => err(StatusCode::INTERNAL_SERVER_ERROR, "the changes could not be read"),
+    }
+}
+
+/// Merge the changes a task is waiting with, and mark it done.
+async fn merge_task(
+    State(state): State<AppState>,
+    Path(id): Path<uuid::Uuid>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(body): Json<MergeTaskBody>,
+) -> Response {
+    let Some(workspace) = state.inner.workspace.clone() else {
+        return err(StatusCode::CONFLICT, "no projects are set up");
+    };
+    let (board, actor) = (state.inner.board.clone(), actor_of(&ctx));
+    let merged = tokio::task::spawn_blocking(move || {
+        workspace::approve(&*board, &*workspace, id, body.question_id, actor)
+    })
+    .await;
+    match merged {
+        Ok(Ok(())) => {
+            (StatusCode::OK, Json(json!({ "task_id": id, "status": "merged" }))).into_response()
+        }
+        Ok(Err(MergeError::Board(KanbanError::NotFound(_)))) => {
+            err(StatusCode::NOT_FOUND, "task not found")
+        }
+        Ok(Err(MergeError::Board(KanbanError::QuestionClosed))) => {
+            err(StatusCode::CONFLICT, "that question is no longer open")
+        }
+        Ok(Err(MergeError::Board(KanbanError::InvalidAnswer(why)))) => {
+            err(StatusCode::CONFLICT, why)
+        }
+        Ok(Err(MergeError::Workspace(
+            e @ (WorkspaceError::Conflict(_)
+            | WorkspaceError::Moved
+            | WorkspaceError::Refused(_)
+            | WorkspaceError::NoProject(_)),
+        ))) => err(StatusCode::CONFLICT, &workspace::mark_invisible(&e.to_string())),
+        _ => err(StatusCode::INTERNAL_SERVER_ERROR, "merge failed"),
+    }
+}
+
 async fn get_config(State(state): State<AppState>) -> Response {
     // Server-config path only — never a caller-supplied path (no traversal).
     match wyrtloom_config::load(&state.inner.config_path) {
@@ -559,6 +887,7 @@ async fn put_config(State(state): State<AppState>, body: String) -> Response {
             .record_decision(false, format!("config validation rejected: {e}"));
         return err(StatusCode::BAD_REQUEST, "invalid configuration");
     }
+    let _changing = lock_config(&state);
     match wyrtloom_config::save(&state.inner.config_path, &cfg) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "config save failed"),

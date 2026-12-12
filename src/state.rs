@@ -20,6 +20,7 @@ use wyrtloom_core::persistence::{
 };
 use wyrtloom_core::security::SecurityModule;
 use wyrtloom_core::users::UserDirectory;
+use wyrtloom_core::workspace::Workspace;
 use wyrtloom_core::client_auth::ClientAuthScheme;
 use wyrtloom_core::frontend::CallHistory;
 
@@ -63,6 +64,8 @@ pub struct Inner {
     /// compare-and-set. See README "single-instance assumption".
     pub clients: Arc<dyn ClientAuthScheme>,
     pub board: Arc<dyn KanbanBoard>,
+    /// `None` if working on projects is turned off.
+    pub workspace: Option<Arc<dyn Workspace>>,
     /// Read-only: the dashboard cannot add call-log entries.
     pub calls: Arc<dyn CallHistory>,
     pub security: Arc<SecurityModule>,
@@ -74,6 +77,8 @@ pub struct Inner {
     /// Path to the server-side `wyrtloom.toml` (the only config path the API
     /// will read/write — no caller-supplied paths, no traversal).
     pub config_path: String,
+    /// Held while that file is read, changed and written back.
+    pub config_lock: std::sync::Mutex<()>,
 }
 
 impl AppState {

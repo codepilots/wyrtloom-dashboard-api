@@ -11,16 +11,19 @@ use axum::http::{Request, StatusCode};
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
 use rand::rngs::OsRng;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 use wyrtloom_clientauth_tofu::TofuClientAuth;
 use wyrtloom_core::client_auth::{canonical_request as canonicalize, ClientAuthScheme, EnrollmentRequest};
 use wyrtloom_core::frontend::ReadOnlyLog;
-use wyrtloom_core::kanban::{Checkpoint, KanbanBoard, NewTask, Question, TaskState};
+use wyrtloom_core::kanban::{Checkpoint, KanbanBoard, NewTask, Proposal, Question, TaskState};
 use wyrtloom_core::persistence::PersistenceProvider;
 use wyrtloom_core::security::{SecurityModule, SecurityPolicy};
 use wyrtloom_core::users::{NewUser, Role, UserDirectory};
+use wyrtloom_core::workspace::{Branch, FileWrite, Project, Workspace};
+use wyrtloom_workspace_git::GitWorkspace;
 
 use plugin_kanban_sqlite::SqliteKanbanBoard;
 use plugin_logger_sqlite::SqliteCallLogger;
@@ -53,12 +56,14 @@ fn build_state() -> (AppState, Arc<SecurityModule>) {
         users,
         clients,
         board,
+        workspace: None,
         calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
         security: security.clone(),
         auth_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
         // Generous limiter so functional tests are not throttled.
         rate_limiter: Arc::new(RateLimiter::new(1000.0, 1000.0)),
         config_path: "wyrtloom.toml".to_string(),
+        config_lock: Default::default(),
     };
     let app_state = AppState {
         inner: Arc::new(inner),
@@ -485,7 +490,7 @@ async fn execute_queues_the_task_and_does_not_run_it() {
     let token = h.mint_token(&user.id, vec![Role::Operator], state::now_unix() + 600, "n-exec");
     let board = h.state.inner.board.clone();
     let new = |title: &str, depends_on| {
-        board.create(NewTask { title: title.into(), actor: "a".into(), depends_on }).unwrap()
+        board.create(NewTask { title: title.into(), actor: "a".into(), depends_on, work: None }).unwrap()
     };
     let post = |id: uuid::Uuid, body: &'static [u8]| {
         h.signed_request("POST", &format!("/api/tasks/{id}/execute"), body, Some(&token))
@@ -528,7 +533,7 @@ async fn answering_a_blocked_agent() {
     let board = h.state.inner.board.clone();
     let asked = |can_retry| {
         let id = board
-            .create(NewTask { title: "t".into(), actor: "a".into(), depends_on: vec![] })
+            .create(NewTask { title: "t".into(), actor: "a".into(), depends_on: vec![], work: None })
             .unwrap();
         for s in [TaskState::Todo, TaskState::Ready, TaskState::Running] {
             board.transition(id, s, "agent".into(), None).unwrap();
@@ -539,6 +544,7 @@ async fn answering_a_blocked_agent() {
             can_retry,
             asked_at: wyrtloom_core::types::Timestamp::now(),
             plan: None,
+            changes: None,
         };
         let q = question.id;
         board.ask(id, "agent".into(), question, Checkpoint::new("SAVED-TURN")).unwrap();
@@ -548,7 +554,6 @@ async fn answering_a_blocked_agent() {
         let body = body.to_string();
         h.signed_request("POST", &format!("/api/tasks/{id}/answer"), body.as_bytes(), Some(token))
     };
-    use serde_json::json;
 
     // The question is served; the saved conversation is not.
     let (id, q) = asked(true);
@@ -586,7 +591,6 @@ async fn answering_a_blocked_agent() {
 
 #[tokio::test]
 async fn approving_a_split_and_cancelling_it() {
-    use serde_json::json;
     use wyrtloom_core::kanban::{Limits, Part, Plan};
     let h = Harness::new();
     h.create_user("op", "pw-operator-1", vec![Role::Operator]);
@@ -604,12 +608,12 @@ async fn approving_a_split_and_cancelling_it() {
     };
     let proposed = |max_cards| {
         let id = board
-            .create(NewTask { title: "whole".into(), actor: "a".into(), depends_on: vec![] })
+            .create(NewTask { title: "whole".into(), actor: "a".into(), depends_on: vec![], work: None })
             .unwrap();
         for s in [TaskState::Todo, TaskState::Ready, TaskState::Running] {
             board.transition(id, s, "agent".into(), None).unwrap();
         }
-        let part = Part { title: "A".into(), prompt: "PART-PROMPT".into() };
+        let part = Part { title: "A".into(), prompt: "PART-PROMPT".into(), files: vec![], reads: vec![] };
         let question = Question {
             id: uuid::Uuid::new_v4(),
             reason: "split?".into(),
@@ -619,6 +623,7 @@ async fn approving_a_split_and_cancelling_it() {
                 parts: vec![part],
                 limits: Limits { max_depth: 3, max_parts: 5, max_cards },
             }),
+            changes: None,
         };
         let q = question.id;
         board.ask(id, "agent".into(), question, Checkpoint::new("p")).unwrap();
@@ -648,11 +653,199 @@ async fn approving_a_split_and_cancelling_it() {
 
     // A run that waits for a dependency, and one that need not.
     let after = board
-        .create(NewTask { title: "after".into(), actor: "a".into(), depends_on: vec![id] })
+        .create(NewTask { title: "after".into(), actor: "a".into(), depends_on: vec![id], work: None })
         .unwrap();
     let (status, body) =
         body_json(h.router(), post(after, "execute", json!({ "when_ready": true }), &op)).await;
     assert_eq!((status, body["status"].as_str()), (StatusCode::ACCEPTED, Some("waiting")));
     board.transition(id, TaskState::Done, "human:a".into(), None).unwrap();
     assert_eq!(board.next_run().unwrap().unwrap().id, after);
+}
+
+/// A repository with one file, and a workspace for it as project "p".
+fn project() -> (tempfile::TempDir, Arc<dyn Workspace>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), "one\n").unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "a"], &["commit", "-qm", "c"]] {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    let project = Project { name: "p".into(), path: dir.path().to_str().unwrap().into(), base: "main".into() };
+    let workspace = Arc::new(GitWorkspace::open(&[project]).unwrap());
+    (dir, workspace)
+}
+
+#[tokio::test]
+async fn looking_over_and_merging_changes() {
+    let mut h = Harness::new();
+    let (_dir, workspace) = project();
+    Arc::get_mut(&mut h.state.inner).expect("not shared yet").workspace = Some(workspace.clone());
+    let token = |name: &str, pw: &str, role: Role, nonce: &str| {
+        h.create_user(name, pw, vec![role.clone()]);
+        let user = h.state.inner.users.authenticate(name, pw).unwrap();
+        h.mint_token(&user.id, vec![role], state::now_unix() + 600, nonce)
+    };
+    let op = token("op", "pw-operator-1", Role::Operator, "n-merge-op");
+    let viewer = token("view", "pw-viewer-11", Role::Viewer, "n-merge-view");
+    let board = h.state.inner.board.clone();
+    let post = |path: &str, body: serde_json::Value, token: &str| {
+        h.signed_request("POST", path, body.to_string().as_bytes(), Some(token))
+    };
+    let get = |path: &str| h.signed_request("GET", path, b"", Some(&viewer));
+
+    let (_, projects) = body_json(h.router(), get("/api/projects")).await;
+    assert_eq!(projects, json!({ "projects": ["p"] }));
+    for bad in [json!({ "project": "q", "files": ["a"] }), json!({ "project": "p", "files": ["../a"] })] {
+        let body = json!({ "title": "t", "work": bad });
+        assert_eq!(status_of(h.router(), post("/api/tasks", body, &op)).await, StatusCode::BAD_REQUEST);
+    }
+    let body = json!({ "title": "t", "work": { "project": "p", "files": ["a"] } });
+    let (status, made) = body_json(h.router(), post("/api/tasks", body, &op)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id: uuid::Uuid = made["id"].as_str().unwrap().parse().unwrap();
+    let at = |action: &str| format!("/api/tasks/{id}/{action}");
+    assert_eq!(status_of(h.router(), get(&at("changes"))).await, StatusCode::CONFLICT);
+
+    // What the worker does.
+    let branch = Branch { project: "p".into(), card: id, parent: None };
+    workspace.open(&branch, true).unwrap();
+    let write = |text: &str| FileWrite { path: "a".into(), content: Some(text.into()) };
+    workspace.commit(&branch, &[write("two\u{202E}\n")], "m\n").unwrap();
+    for s in [TaskState::Todo, TaskState::Ready, TaskState::Running] {
+        board.transition(id, s, "agent".into(), None).unwrap();
+    }
+    let commit = workspace.changes(&branch).unwrap().unwrap().commit;
+    let question = Question {
+        id: uuid::Uuid::new_v4(),
+        reason: "ready".into(),
+        can_retry: true,
+        asked_at: wyrtloom_core::types::Timestamp::now(),
+        plan: None,
+        changes: Some(Proposal { commit, result: "did it".into() }),
+    };
+    let body = json!({ "question_id": question.id });
+    let approve = json!({ "question_id": question.id, "action": "approve" });
+    board.ask(id, "agent".into(), question, Checkpoint::new("p")).unwrap();
+
+    let (status, changes) = body_json(h.router(), get(&at("changes"))).await;
+    assert_eq!((status, &changes["files"]), (StatusCode::OK, &json!(["a"])));
+    assert!(changes["diff"].as_str().unwrap().contains("-one\n+two⟨U+202E⟩\n"));
+
+    assert_eq!(status_of(h.router(), post(&at("merge"), body.clone(), &viewer)).await, StatusCode::FORBIDDEN);
+    let stale = json!({ "question_id": uuid::Uuid::new_v4() });
+    assert_eq!(status_of(h.router(), post(&at("merge"), stale, &op)).await, StatusCode::CONFLICT);
+    // Approving as if it were a split would mark it done without merging.
+    assert_eq!(status_of(h.router(), post(&at("answer"), approve, &op)).await, StatusCode::BAD_REQUEST);
+    assert_eq!(board.get(id).unwrap().state, TaskState::Blocked);
+
+    let (status, merged) = body_json(h.router(), post(&at("merge"), body.clone(), &op)).await;
+    assert_eq!((status, merged["status"].as_str()), (StatusCode::OK, Some("merged")));
+    let task = board.get(id).unwrap();
+    assert_eq!((task.state, task.result.as_deref()), (TaskState::Done, Some("did it")));
+    assert!(task.history.last().unwrap().actor.starts_with("human:"));
+    assert_eq!(status_of(h.router(), post(&at("merge"), body, &op)).await, StatusCode::CONFLICT);
+
+    // The next card starts from it.
+    let next = Branch { card: uuid::Uuid::new_v4(), ..branch };
+    workspace.open(&next, true).unwrap();
+    let files = workspace.read(&next, &["a".into()]).unwrap();
+    assert_eq!(files[0].content.as_deref(), Some("two\u{202E}\n"));
+}
+
+#[tokio::test]
+async fn managing_projects() {
+    let mut h = Harness::new();
+    let (repo, workspace) = project();
+    let (other, _) = project();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("wyrtloom.toml");
+    let shipped = include_str!("../../wyrtloom/wyrtloom.toml");
+    std::fs::write(&config, shipped).unwrap();
+    {
+        let inner = Arc::get_mut(&mut h.state.inner).expect("not shared yet");
+        inner.config_path = config.to_str().unwrap().into();
+    }
+    let exp = state::now_unix() + 600;
+    let token = |name: &str, role: Role| {
+        h.create_user(name, "pw-for-tests-1", vec![role.clone()]);
+        let user = h.state.inner.users.authenticate(name, "pw-for-tests-1").unwrap();
+        (h.mint_token(&user.id, vec![role], exp, &format!("n-{name}")), user.id)
+    };
+    let ((admin, admin_id), (op, _)) = (token("ada", Role::Admin), token("oz", Role::Operator));
+    let send = |h: &Harness, method: &str, path: &str, body: serde_json::Value, who: &str| {
+        let body = if body.is_null() { vec![] } else { serde_json::to_vec(&body).unwrap() };
+        (h.router(), h.signed_request(method, path, &body, Some(who)))
+    };
+    macro_rules! call {
+        ($($arg:expr),*) => {{ let (r, q) = send(&h, $($arg),*); body_json(r, q).await }};
+    }
+    let none = serde_json::Value::Null;
+    let at = |d: &tempfile::TempDir| d.path().to_str().unwrap().to_string();
+
+    // Turned off: nothing can be added until it is turned on and the host restarts.
+    let p = json!({ "name": "p", "path": at(&repo) });
+    assert_eq!(call!("POST", "/api/projects", p.clone(), &admin).0, StatusCode::CONFLICT);
+    let (_, view) = call!("GET", "/api/workspace", none.clone(), &admin);
+    assert_eq!(view, json!({ "enabled": false, "restart_needed": false, "projects": [] }));
+    assert_eq!(call!("POST", "/api/workspace/enable", none.clone(), &op).0, StatusCode::FORBIDDEN);
+    assert_eq!(call!("POST", "/api/workspace/enable", none.clone(), &admin).0, StatusCode::OK);
+    let (_, view) = call!("GET", "/api/workspace", none.clone(), &admin);
+    assert_eq!(view["restart_needed"], json!(true));
+
+    workspace.set_projects(&[]).unwrap();
+    Arc::get_mut(&mut h.state.inner).expect("not shared").workspace = Some(workspace.clone());
+
+    for (method, path) in [
+        ("POST", "/api/projects"),
+        ("PUT", "/api/projects/p"),
+        ("DELETE", "/api/projects/p"),
+        ("GET", "/api/workspace"),
+    ] {
+        assert_eq!(call!(method, path, p.clone(), &op).0, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+    assert_eq!(call!("POST", "/api/projects", p.clone(), &admin).0, StatusCode::OK);
+    assert_eq!(workspace.projects(), ["p"], "usable at once");
+    assert_eq!(call!("POST", "/api/projects", p, &admin).0, StatusCode::CONFLICT);
+    for bad in [
+        json!({ "name": "q", "path": "/nowhere/at/all" }),
+        json!({ "name": "q", "path": at(&repo) }),
+        json!({ "name": "../q", "path": at(&other) }),
+        json!({ "name": "q", "path": at(&other), "base": "nope" }),
+    ] {
+        let before = std::fs::read_to_string(&config).unwrap();
+        assert_eq!(call!("POST", "/api/projects", bad, &admin).0, StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+    }
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("# Wyrtloom configuration"), "comments are kept");
+
+    // While a card has work under way, the project stays as it is.
+    let work = json!({ "title": "t", "work": { "project": "p", "files": ["a"] } });
+    let (_, made) = call!("POST", "/api/tasks", work, &op);
+    let id: uuid::Uuid = made["id"].as_str().unwrap().parse().unwrap();
+    h.state.inner.board.request_run(id, "o".into(), None).unwrap();
+    let moved = json!({ "path": at(&other), "base": "main" });
+    let (status, why) = call!("PUT", "/api/projects/p", moved.clone(), &admin);
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(why.to_string().contains("the card 't'"), "{why}");
+    assert_eq!(call!("DELETE", "/api/projects/p", none.clone(), &admin).0, StatusCode::CONFLICT);
+    let (_, view) = call!("GET", "/api/workspace", none.clone(), &admin);
+    let shown = &view["projects"][0];
+    assert_eq!((&shown["open_cards"], &shown["in_use"]), (&json!(1), &json!(true)));
+
+    h.state.inner.board.cancel(id, "o".into()).unwrap();
+    assert_eq!(call!("PUT", "/api/projects/p", moved, &admin).0, StatusCode::OK);
+    let saved = || wyrtloom_config::load(&config).unwrap().projects;
+    assert_eq!(saved()[0].path, at(&other));
+    assert_eq!(call!("DELETE", "/api/projects/p", none.clone(), &admin).0, StatusCode::OK);
+    assert!(saved().is_empty() && workspace.projects().is_empty());
+    assert_eq!(call!("DELETE", "/api/projects/p", none, &admin).0, StatusCode::NOT_FOUND);
+    let log = format!("{:?}", h.security.audit_log_snapshot());
+    assert!(log.contains(&format!("human:{admin_id} removed project 'p'")));
 }

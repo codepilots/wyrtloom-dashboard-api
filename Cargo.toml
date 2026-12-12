@@ -31,4 +31,6 @@ plugin-kanban-sqlite  = { path = "../wyrtloom/crates/plugin-kanban-sqlite" }
 plugin-logger-sqlite  = { path = "../wyrtloom/crates/plugin-logger-sqlite" }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"
+tempfile = "3"
+wyrtloom-workspace-git = { path = "../wyrtloom-workspace-git" }
 http-body-util = "0.1"
