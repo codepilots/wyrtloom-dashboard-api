@@ -591,7 +591,7 @@ async fn answer_task(
 }
 
 /// Take back a run that has not started, or stop a task that waits for its parts,
-/// with everything below it.
+/// with everything below it. A running task stops after its current model call.
 async fn cancel_task(
     State(state): State<AppState>,
     Path(id): Path<uuid::Uuid>,
@@ -603,7 +603,7 @@ async fn cancel_task(
         }
         Err(KanbanError::NotFound(_)) => err(StatusCode::NOT_FOUND, "task not found"),
         Err(KanbanError::NothingToCancel) => {
-            err(StatusCode::CONFLICT, "there is nothing to cancel; a running task cannot be stopped")
+            err(StatusCode::CONFLICT, "there is nothing to cancel")
         }
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "cancel failed"),
     }
@@ -829,6 +829,10 @@ async fn task_calls(State(state): State<AppState>, Path(id): Path<uuid::Uuid>) -
         Ok(mut calls) => {
             for call in &mut calls {
                 call.output = call.output.take().map(|o| workspace::mark_invisible(&o));
+                for used in &mut call.tools {
+                    used.target = workspace::mark_invisible(&used.target);
+                    used.error = used.error.take().map(|e| workspace::mark_invisible(&e));
+                }
             }
             (StatusCode::OK, Json(json!({ "calls": calls }))).into_response()
         }

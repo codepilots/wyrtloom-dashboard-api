@@ -15,7 +15,8 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
   action rather than a server flag.
 
 ### Added
-- `GET /api/tasks/:id/calls` (Operator): the model calls for a task, with the replies.
+- `POST /api/tasks/:id/cancel` also stops a running task, after its current model call.
+- `GET /api/tasks/:id/calls` (Operator): the model calls for a task, with the replies and the tools used.
 - Managing projects (Admin): add, edit and remove them while the host runs, and turn them on for the next
   start. The config file keeps its comments, and every change is in the audit log.
 - Project files: `POST /api/tasks` takes `work` (project, files, reads). `GET /api/projects`,

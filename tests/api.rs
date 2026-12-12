@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use wyrtloom_clientauth_tofu::TofuClientAuth;
 use wyrtloom_core::client_auth::{canonical_request as canonicalize, ClientAuthScheme, EnrollmentRequest};
 use wyrtloom_core::frontend::ReadOnlyLog;
-use wyrtloom_core::logger::{CallLog, CallLogger, CallOutcome};
+use wyrtloom_core::logger::{CallLog, CallLogger, CallOutcome, ToolUse};
 use wyrtloom_core::provider::Usage;
 use wyrtloom_core::kanban::{Checkpoint, KanbanBoard, NewTask, Proposal, Question, TaskState};
 use wyrtloom_core::persistence::PersistenceProvider;
@@ -653,6 +653,17 @@ async fn approving_a_split_and_cancelling_it() {
         StatusCode::NOT_FOUND
     );
 
+    // A running task is only asked to stop. Its worker does the rest.
+    let busy = board
+        .create(NewTask { title: "busy".into(), actor: "a".into(), depends_on: vec![], work: None })
+        .unwrap();
+    board.request_run(busy, "human:a".into(), None).unwrap();
+    board.claim(busy, "w".into()).unwrap();
+    board.transition(busy, TaskState::Running, "w".into(), None).unwrap();
+    assert_eq!(status_of(h.router(), post(busy, "cancel", json!({}), &op)).await, StatusCode::OK);
+    let task = board.get(busy).unwrap();
+    assert!(task.state == TaskState::Running && task.stopping);
+
     // A run that waits for a dependency, and one that need not.
     let after = board
         .create(NewTask { title: "after".into(), actor: "a".into(), depends_on: vec![id], work: None })
@@ -869,6 +880,7 @@ async fn operators_see_what_the_model_replied() {
             outcome: CallOutcome::Completed,
             at: wyrtloom_core::types::Timestamp::now(),
             output: Some("not\u{202E} JSON\n".into()),
+            tools: vec![ToolUse { tool: "read".into(), target: "a\u{202E}".into(), error: None }],
         })
         .unwrap();
     let token = |name: &str, role: Role| {
@@ -881,8 +893,9 @@ async fn operators_see_what_the_model_replied() {
     let path = format!("/api/tasks/{task}/calls");
     let (status, got) = body_json(h.router(), h.signed_request("GET", &path, b"", Some(&op))).await;
     assert_eq!((status, &got["calls"][0]["output"]), (StatusCode::OK, &json!("not⟨U+202E⟩ JSON\n")));
+    assert_eq!(got["calls"][0]["tools"], json!([{ "tool": "read", "target": "a⟨U+202E⟩" }]));
     let status = status_of(h.router(), h.signed_request("GET", &path, b"", Some(&viewer))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (_, logs) = body_json(h.router(), h.signed_request("GET", "/api/logs", b"", Some(&admin))).await;
-    assert!(logs["logs"][0].get("output").is_none());
+    assert!(logs["logs"][0].get("output").is_none() && logs["logs"][0].get("tools").is_none());
 }
