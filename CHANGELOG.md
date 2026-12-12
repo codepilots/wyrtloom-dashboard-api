@@ -15,6 +15,8 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
   action rather than a server flag.
 
 ### Added
+- `POST /api/tasks/:id/answer` (Operator): answer a blocked agent so that it continues, or skip or
+  stop the task. Tasks carry the open `question`.
 - Tasks carry `prompt`, `result` and `run_requested`.
 
 ### Security

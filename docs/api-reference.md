@@ -65,6 +65,7 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | POST | `/api/tasks/:id/claim` | `Role(Operator)` |
 | POST | `/api/tasks/:id/block` | `Role(Operator)` |
 | POST | `/api/tasks/:id/execute` | `Role(Operator)` |
+| POST | `/api/tasks/:id/answer` | `Role(Operator)` |
 | GET | `/api/config` | `Role(Admin)` |
 | PUT | `/api/config` | `Role(Admin)` |
 | GET | `/api/plugins` | `Role(Viewer)` |
@@ -171,7 +172,9 @@ Fetch a single task by UUID.
 - **Path parameter:** `:id` — task UUID.
 - **Success — `200 OK`:** the full task object. Besides its state and history it carries
   `prompt` (what the agent was last asked, or `null` for the title), `result` (the agent's answer,
-  or `null`) and `run_requested` (whether a requested run is waiting).
+  or `null`), `run_requested` (whether a requested run is waiting) and `question` (what a blocked
+  agent is waiting to be told, or `null`): `{ "id", "reason", "can_retry", "asked_at" }`. The
+  `reason` is model output, so display it as plain text.
 - **Errors:**
   - `404 Not Found` — task not found (also returned for a malformed UUID path).
   - `401` / `403` — auth / role failure.
@@ -249,6 +252,31 @@ is then in `result`, or the reason it stopped in `block_reason`.
 - **Errors:**
   - `404 Not Found` — no such task.
   - `409 Conflict` — the task is running or finished, or its dependencies are not all done.
+  - `401` / `403` — auth / role failure.
+
+### POST `/api/tasks/:id/answer`
+
+Answer a blocked agent's open question. The answer is recorded in the task's history and, for
+guidance, sent to the LLM provider, so it must not contain secrets.
+
+- **Auth:** `Role(Operator)`.
+- **Path parameter:** `:id` — task UUID.
+- **Request body:** `{ "question_id": "<uuid>", "action": "<action>", "text": "<string>" }`
+
+  | `action` | Effect | Success |
+  |---|---|---|
+  | `guide` | The agent continues with `text` (required, at most 8 KiB) | `202`, `"status": "queued"` |
+  | `retry` | The agent tries again with the same messages | `202`, `"status": "queued"` |
+  | `skip` | The task is marked `Done` | `200`, `"status": "done"` |
+  | `stop` | The task stays `Blocked` and the question is closed | `200`, `"status": "stopped"` |
+
+  `text` is allowed only with `guide`.
+- **Success body:** `{ "task_id": "<uuid>", "status": "…" }`
+- **Errors:**
+  - `400 Bad Request` — missing, blank, over-long or unexpected `text`.
+  - `404 Not Found` — no such task.
+  - `409 Conflict` — the question is no longer open (answered, or the task moved on), no retries are
+    left (`can_retry` is `false`), or a dependency is no longer done.
   - `401` / `403` — auth / role failure.
 
 ### GET `/api/config`

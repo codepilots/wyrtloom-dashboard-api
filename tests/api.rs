@@ -17,7 +17,7 @@ use tower::ServiceExt;
 use wyrtloom_clientauth_tofu::TofuClientAuth;
 use wyrtloom_core::client_auth::{canonical_request as canonicalize, ClientAuthScheme, EnrollmentRequest};
 use wyrtloom_core::frontend::ReadOnlyLog;
-use wyrtloom_core::kanban::{KanbanBoard, NewTask, TaskState};
+use wyrtloom_core::kanban::{Checkpoint, KanbanBoard, NewTask, Question, TaskState};
 use wyrtloom_core::persistence::PersistenceProvider;
 use wyrtloom_core::security::{SecurityModule, SecurityPolicy};
 use wyrtloom_core::users::{NewUser, Role, UserDirectory};
@@ -512,4 +512,73 @@ async fn execute_queues_the_task_and_does_not_run_it() {
         status_of(h.router(), post(uuid::Uuid::new_v4(), b"{}")).await,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn answering_a_blocked_agent() {
+    let h = Harness::new();
+    h.create_user("op", "pw-operator-1", vec![Role::Operator]);
+    h.create_user("view", "pw-viewer-11", vec![Role::Viewer]);
+    let token = |name: &str, pw: &str, role, nonce: &str| {
+        let user = h.state.inner.users.authenticate(name, pw).unwrap();
+        (h.mint_token(&user.id, vec![role], state::now_unix() + 600, nonce), user.id)
+    };
+    let (op, op_id) = token("op", "pw-operator-1", Role::Operator, "n-ans-op");
+    let (viewer, _) = token("view", "pw-viewer-11", Role::Viewer, "n-ans-view");
+    let board = h.state.inner.board.clone();
+    let asked = |can_retry| {
+        let id = board
+            .create(NewTask { title: "t".into(), actor: "a".into(), depends_on: vec![] })
+            .unwrap();
+        for s in [TaskState::Todo, TaskState::Ready, TaskState::Running] {
+            board.transition(id, s, "agent".into(), None).unwrap();
+        }
+        let question = Question {
+            id: uuid::Uuid::new_v4(),
+            reason: "which base?".into(),
+            can_retry,
+            asked_at: wyrtloom_core::types::Timestamp::now(),
+        };
+        let q = question.id;
+        board.ask(id, "agent".into(), question, Checkpoint::new("SAVED-TURN")).unwrap();
+        (id, q)
+    };
+    let post = |id: uuid::Uuid, body: serde_json::Value, token: &str| {
+        let body = body.to_string();
+        h.signed_request("POST", &format!("/api/tasks/{id}/answer"), body.as_bytes(), Some(token))
+    };
+    use serde_json::json;
+
+    // The question is served; the saved conversation is not.
+    let (id, q) = asked(true);
+    let get = h.signed_request("GET", &format!("/api/tasks/{id}"), b"", Some(&viewer));
+    let (_, task) = body_json(h.router(), get).await;
+    assert_eq!(task["question"]["reason"], "which base?");
+    assert!(!task.to_string().contains("SAVED-TURN"));
+
+    let guide = json!({ "question_id": q, "action": "guide", "text": "ten" });
+    assert_eq!(status_of(h.router(), post(id, guide.clone(), &viewer)).await, StatusCode::FORBIDDEN);
+    for bad in [
+        json!({ "question_id": q, "action": "guide" }),
+        json!({ "question_id": q, "action": "guide", "text": "  " }),
+        json!({ "question_id": q, "action": "stop", "text": "ignored?" }),
+    ] {
+        assert_eq!(status_of(h.router(), post(id, bad, &op)).await, StatusCode::BAD_REQUEST);
+    }
+    let (status, body) = body_json(h.router(), post(id, guide.clone(), &op)).await;
+    assert_eq!((status, body["status"].as_str()), (StatusCode::ACCEPTED, Some("queued")));
+    assert_eq!(board.next_run().unwrap().unwrap().id, id);
+    let history = board.get(id).unwrap().history;
+    let answer = history.iter().find(|c| c.reason.as_deref() == Some("answered: ten")).unwrap();
+    assert_eq!(answer.actor, format!("human:{op_id}"));
+    // A second answer to the same question comes too late.
+    assert_eq!(status_of(h.router(), post(id, guide, &op)).await, StatusCode::CONFLICT);
+
+    let (id, q) = asked(false);
+    let retry = json!({ "question_id": q, "action": "retry" });
+    assert_eq!(status_of(h.router(), post(id, retry, &op)).await, StatusCode::CONFLICT);
+    let skip = json!({ "question_id": q, "action": "skip" });
+    assert_eq!(status_of(h.router(), post(uuid::Uuid::new_v4(), skip.clone(), &op)).await, StatusCode::NOT_FOUND);
+    assert_eq!(status_of(h.router(), post(id, skip, &op)).await, StatusCode::OK);
+    assert_eq!(board.get(id).unwrap().state, TaskState::Done);
 }

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use wyrtloom_core::client_auth::EnrollmentRequest;
+use wyrtloom_core::escalation::HumanResponse;
 use wyrtloom_core::kanban::{BlockReason, BlockedBy, KanbanError, NewTask, TaskQuery, TaskState};
 use wyrtloom_core::users::Role;
 
@@ -95,6 +96,12 @@ pub fn route_table() -> Vec<RouteSpec> {
             path: "/api/tasks/:id/execute",
             auth: RequiredAuth::Role(Role::Operator),
             handler: post(execute_task),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/tasks/:id/answer",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: post(answer_task),
         },
         RouteSpec {
             method: "GET",
@@ -217,6 +224,24 @@ pub struct BlockBody {
 pub struct ExecuteTaskBody {
     #[serde(default)]
     pub prompt: Option<String>,
+}
+
+/// A person's answer to a blocked agent. `text` goes with `guide` only.
+#[derive(Deserialize)]
+pub struct AnswerTaskBody {
+    pub question_id: uuid::Uuid,
+    pub action: AnswerAction,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum AnswerAction {
+    Guide,
+    Retry,
+    Skip,
+    Stop,
 }
 
 #[derive(Deserialize)]
@@ -422,6 +447,40 @@ async fn execute_task(
             err(StatusCode::CONFLICT, "a running or finished task cannot be run")
         }
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "run request failed"),
+    }
+}
+
+/// Answer a blocked agent's open question. Like a run request, this only records
+/// the answer on the board; the host's worker resumes the conversation.
+async fn answer_task(
+    State(state): State<AppState>,
+    Path(id): Path<uuid::Uuid>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(body): Json<AnswerTaskBody>,
+) -> Response {
+    let (answer, code, status) = match (body.action, body.text) {
+        (AnswerAction::Guide, Some(text)) => {
+            (HumanResponse::FreeText(text), StatusCode::ACCEPTED, "queued")
+        }
+        (AnswerAction::Retry, None) => {
+            (HumanResponse::Chose("retry".into()), StatusCode::ACCEPTED, "queued")
+        }
+        (AnswerAction::Skip, None) => (HumanResponse::Chose("skip".into()), StatusCode::OK, "done"),
+        (AnswerAction::Stop, None) => (HumanResponse::Stop, StatusCode::OK, "stopped"),
+        _ => return err(StatusCode::BAD_REQUEST, "text is required for guide, and only for guide"),
+    };
+    match state.inner.board.answer(id, body.question_id, actor_of(&ctx), answer) {
+        Ok(()) => (code, Json(json!({ "task_id": id, "status": status }))).into_response(),
+        Err(KanbanError::NotFound(_)) => err(StatusCode::NOT_FOUND, "task not found"),
+        Err(KanbanError::QuestionClosed) => {
+            err(StatusCode::CONFLICT, "that question is no longer open")
+        }
+        Err(KanbanError::NoRetriesLeft) => err(StatusCode::CONFLICT, "the run has no retries left"),
+        Err(KanbanError::DependenciesNotDone) => {
+            err(StatusCode::CONFLICT, "task dependencies are not all done")
+        }
+        Err(KanbanError::InvalidAnswer(why)) => err(StatusCode::BAD_REQUEST, why),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "answer failed"),
     }
 }
 

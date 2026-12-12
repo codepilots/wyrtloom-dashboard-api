@@ -120,6 +120,7 @@ Failure → `401` (auth) / `403` (RBAC).
 | POST   | `/api/tasks/:id/claim`        | Role: Operator       |
 | POST   | `/api/tasks/:id/block`        | Role: Operator       |
 | POST   | `/api/tasks/:id/execute`      | Role: Operator       |
+| POST   | `/api/tasks/:id/answer`       | Role: Operator       |
 | GET    | `/api/config`                 | Role: Admin          |
 | PUT    | `/api/config`                 | Role: Admin          |
 | GET    | `/api/plugins`                | Role: Viewer         |
