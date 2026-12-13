@@ -6,6 +6,8 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
 
 ### Added
 
+- `POST /api/providers/offers` without an address asks all providers in use. Models have a `price` and `in_plan`.
+- A model choice can have `limit_usd` and `then`.
 - `POST /api/workspace/offers`: what each workspace plugin could do with a folder. `POST /api/projects` takes the chosen offer, and still the old `{ name, path, base }`.
 - `GET /api/projects/:name/waiting` and `POST /api/projects/:name/take-over`: put merged work into a plain folder.
 - `POST /api/workspace/look-again`: try projects that are switched off again. `GET /api/workspace` says why they are.

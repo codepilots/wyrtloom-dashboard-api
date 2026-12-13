@@ -385,11 +385,13 @@ Put that work into the folder. Files that a person changed meanwhile are left al
 
 ### POST `/api/providers/offers`
 
-Which models the provider plugins find at an address. The server connects to it. Recorded in the audit log.
+Which models the provider plugins find at an address, or without one, what all providers have that are set up. The server connects to them. Recorded in the audit log.
 
 - **Auth:** `Role(Admin)`.
-- **Body:** `{ "address": "http://localhost:11434" }`
-- **Success — `200 OK`:** `{ "offers": [{ "provider", "title", "models", "why" }] }`. `why` says why there are none. Add one with `add_choices` in `PATCH /api/settings`.
+- **Body:** `{ "address": "http://localhost:11434" }`, or `{}` for all that are set up
+- **Success — `200 OK`:** `{ "offers": [{ "provider", "title", "address", "models", "why" }] }`. A model's `price`, if known, is
+  `{ "input", "output", "more_above" }` in US dollars for a million tokens; requests longer than `more_above` tokens cost more. With `in_plan`, a subscription pays for it. `why` says why there are none. Add one with `add_choices` in `PATCH /api/settings`:
+  `{ "id", "provider", "address", "model", "context_tokens", "limit_usd", "then" }`. `then` lists the same model at others, with the same fields but `id` and `then`. `limit_usd` is in whole dollars a month, and needed for each that can cost money if there are several.
 - **Errors:** `400` — the address cannot be used, or holds a password.
 
 ### GET `/api/workspace`

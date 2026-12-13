@@ -364,7 +364,9 @@ pub struct EditProjectBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelOffersBody {
-    pub address: String,
+    /// Left out, every provider that is set up is asked.
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1291,10 +1293,11 @@ async fn model_offers(
 ) -> Response {
     let Some(settings) = state.inner.settings.clone() else { return no_settings() };
     // Without the address if it is refused, as it may hold a password.
-    let address = body.address.clone();
-    match tokio::task::spawn_blocking(move || settings.models_at(&body.address)).await {
+    let place = body.address.clone().unwrap_or_else(|| "all providers".into());
+    let look = move || body.address.map_or_else(|| settings.models_known(), |a| settings.models_at(&a));
+    match tokio::task::spawn_blocking(look).await {
         Ok(Ok(offers)) => {
-            audit_change(&state, &ctx, &format!("looked for models at {}", workspace::mark_invisible(&address)));
+            audit_change(&state, &ctx, &format!("looked for models at {}", workspace::mark_invisible(&place)));
             (StatusCode::OK, Json(json!({ "offers": offers }))).into_response()
         }
         Ok(Err(e)) => settings_error(e),

@@ -986,7 +986,11 @@ impl SettingsStore for OneSetting {
             return Err(SettingsError::Refused("the address must not hold a password".into()));
         }
         let why = Some("did not answer".to_string());
-        Ok(vec![ModelsOffered { provider: "nous".into(), title: "Nous".into(), models: vec![], why }])
+        Ok(vec![ModelsOffered { provider: "nous".into(), title: "Nous".into(), address: address.into(), models: vec![], why }])
+    }
+
+    fn models_known(&self) -> Result<Vec<ModelsOffered>, SettingsError> {
+        Ok(vec![])
     }
 
     fn can_prepare(&self) -> bool {
@@ -1031,6 +1035,7 @@ async fn settings_are_read_by_viewers_and_changed_by_admins() {
     let look = |address: &str| json!({ "address": address });
     let (status, seen) = call!("POST", "/api/providers/offers", look("http://localhost:1/v1"), &admin);
     assert_eq!((status, &seen["offers"][0]["why"]), (StatusCode::OK, &json!("did not answer")));
+    assert_eq!(call!("POST", "/api/providers/offers", json!({}), &admin), (StatusCode::OK, json!({ "offers": [] })));
     let (status, _) = call!("POST", "/api/providers/offers", look("http://me:s3cret@localhost:1/v1"), &admin);
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, asked) = call!("PATCH", "/api/settings", on(&[]), &admin);
