@@ -138,6 +138,18 @@ pub fn route_table() -> Vec<RouteSpec> {
             handler: post(merge_task),
         },
         RouteSpec {
+            method: "PUT",
+            path: "/api/tasks/:id/provider",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: put(choose_provider),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/providers",
+            auth: RequiredAuth::Role(Role::Viewer),
+            handler: get(providers),
+        },
+        RouteSpec {
             method: "GET",
             path: "/api/projects",
             auth: RequiredAuth::Role(Role::Viewer),
@@ -295,6 +307,16 @@ pub struct CreateTaskBody {
     /// Project files the task works on, if any.
     #[serde(default)]
     pub work: Option<Work>,
+    /// One of `GET /api/providers`. The usual one if left out.
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderBody {
+    /// `null` for the usual one.
+    pub provider: Option<String>,
 }
 
 /// A project's details. Its name is not among them: cards refer to it.
@@ -498,16 +520,50 @@ async fn create_task(
             return err(StatusCode::BAD_REQUEST, "there is no such project");
         }
     }
+    if !offers(&state, &body.provider) {
+        return err(StatusCode::BAD_REQUEST, "there is no such provider");
+    }
     let new = NewTask {
         title: body.title,
-        actor,
+        actor: actor.clone(),
         depends_on: body.depends_on,
         work: body.work,
     };
-    match state.inner.board.create(new) {
+    let board = &state.inner.board;
+    let choose = |id| match &body.provider {
+        Some(_) => board.choose_provider(id, actor, body.provider.clone()).map(|()| id),
+        None => Ok(id),
+    };
+    match board.create(new).and_then(choose) {
         Ok(id) => (StatusCode::CREATED, Json(json!({ "id": id }))).into_response(),
         Err(KanbanError::InvalidWork(why)) => err(StatusCode::BAD_REQUEST, why),
         Err(_) => err(StatusCode::BAD_REQUEST, "task creation failed"),
+    }
+}
+
+/// Whether the host has this provider. Every host has a usual one.
+fn offers(state: &AppState, provider: &Option<String>) -> bool {
+    provider.is_none() || state.inner.providers.iter().any(|p| p.id == *provider)
+}
+
+async fn providers(State(state): State<AppState>) -> Response {
+    (StatusCode::OK, Json(json!({ "providers": state.inner.providers }))).into_response()
+}
+
+async fn choose_provider(
+    State(state): State<AppState>,
+    Path(id): Path<uuid::Uuid>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(body): Json<ProviderBody>,
+) -> Response {
+    if !offers(&state, &body.provider) {
+        return err(StatusCode::BAD_REQUEST, "there is no such provider");
+    }
+    match state.inner.board.choose_provider(id, actor_of(&ctx), body.provider) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Err(KanbanError::NotFound(_)) => err(StatusCode::NOT_FOUND, "task not found"),
+        Err(KanbanError::InvalidAnswer(why)) => err(StatusCode::CONFLICT, why),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "the provider could not be changed"),
     }
 }
 

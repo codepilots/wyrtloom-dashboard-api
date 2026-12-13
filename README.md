@@ -117,6 +117,8 @@ Failure → `401` (auth) / `403` (RBAC).
 | POST   | `/api/tasks/:id/transition`   | Role: Operator       |
 | POST   | `/api/tasks/:id/claim`        | Role: Operator       |
 | POST   | `/api/tasks/:id/block`        | Role: Operator       |
+| PUT    | `/api/tasks/:id/provider`     | Role: Operator       |
+| GET    | `/api/providers`              | Role: Viewer         |
 | POST   | `/api/tasks/:id/execute`      | Role: Operator       |
 | POST   | `/api/tasks/:id/answer`       | Role: Operator       |
 | POST   | `/api/tasks/:id/continue`     | Role: Operator       |

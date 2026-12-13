@@ -4,6 +4,11 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `GET /api/providers`, `PUT /api/tasks/:id/provider`, and `provider` when a card is created.
+- A card's question holds what plugins answered about its work, and whether merging needs a second yes.
+
 ### Changed
 - **The dashboard is now a plugin of the `wyrtloom` host** (`server::Dashboard`, contract
   `wyrtloom.frontend`) and starts with `wyrtloom serve`. It no longer opens the board or call log,

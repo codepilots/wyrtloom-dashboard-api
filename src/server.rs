@@ -143,6 +143,7 @@ impl Dashboard {
                 board: core.board,
                 workspace: core.workspace,
                 recorder: core.recorder,
+                providers: core.providers,
                 settings: core.settings,
                 calls: core.calls,
                 security: self.security.clone(),

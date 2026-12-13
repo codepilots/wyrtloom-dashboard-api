@@ -24,7 +24,7 @@ use wyrtloom_core::users::UserDirectory;
 use wyrtloom_core::report::Recorder;
 use wyrtloom_core::workspace::Workspace;
 use wyrtloom_core::client_auth::ClientAuthScheme;
-use wyrtloom_core::frontend::CallHistory;
+use wyrtloom_core::frontend::{CallHistory, ProviderInfo};
 
 /// Collection holding revoked session nonces (durable across restarts).
 pub const REVOKED_SESSIONS: &str = "revoked_sessions";
@@ -70,6 +70,8 @@ pub struct Inner {
     pub workspace: Option<Arc<dyn Workspace>>,
     /// Writes the result of a check into the project. `None` if checks are off.
     pub recorder: Option<Arc<Recorder>>,
+    /// What cards may run with. The first is the usual one.
+    pub providers: Vec<ProviderInfo>,
     /// The host's settings. `None` if it offers none.
     pub settings: Option<Arc<dyn SettingsStore>>,
     /// Read-only: the dashboard cannot add call-log entries.

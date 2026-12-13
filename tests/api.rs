@@ -62,6 +62,7 @@ fn build_state() -> (AppState, Arc<SecurityModule>) {
         board,
         workspace: None,
         recorder: None,
+        providers: vec![],
         settings: None,
         calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
         security: security.clone(),
@@ -619,7 +620,7 @@ async fn approving_a_split_and_cancelling_it() {
         for s in [TaskState::Todo, TaskState::Ready, TaskState::Running] {
             board.transition(id, s, "agent".into(), None).unwrap();
         }
-        let part = Part { title: "A".into(), prompt: "PART-PROMPT".into(), files: vec![], reads: vec![] };
+        let part = Part { title: "A".into(), prompt: "PART-PROMPT".into(), files: vec![], reads: vec![], provider: None };
         let question = Question {
             id: uuid::Uuid::new_v4(),
             reason: "split?".into(),
@@ -713,6 +714,7 @@ fn project() -> (tempfile::TempDir, Arc<dyn Workspace>) {
 
 #[tokio::test]
 async fn looking_over_and_merging_changes() {
+    use wyrtloom_core::messages::{Answered, Stand};
     let mut h = Harness::new();
     let (_dir, workspace) = project();
     Arc::get_mut(&mut h.state.inner).expect("not shared yet").workspace = Some(workspace.clone());
@@ -755,6 +757,7 @@ async fn looking_over_and_merging_changes() {
         commit: commit.clone(),
         base: "b".into(),
         verdict: Verdict::Failing,
+        optional: false,
         reasons: vec!["1 test fails".into()],
         measured: None,
         unmeasured: vec![],
@@ -764,13 +767,20 @@ async fn looking_over_and_merging_changes() {
         explained: vec![],
         at: wyrtloom_core::types::Timestamp::now(),
     };
+    let answer = Answered {
+        listener: "guard".into(),
+        stand: Stand::Object,
+        reason: "no".into(),
+        advice: String::new(),
+        required: false,
+    };
     let question = Question {
         id: uuid::Uuid::new_v4(),
         reason: "ready".into(),
         can_retry: true,
         asked_at: wyrtloom_core::types::Timestamp::now(),
         plan: None,
-        changes: Some(Proposal { commit, result: "did it".into(), check: Some(check) }),
+        changes: Some(Proposal { commit, result: "did it".into(), check: Some(check), answers: vec![answer] }),
     };
     let body = json!({ "question_id": question.id, "confirmed": true });
     let unsure = json!({ "question_id": question.id });
@@ -793,7 +803,8 @@ async fn looking_over_and_merging_changes() {
     assert_eq!(shown["question"]["changes"]["check"]["verdict"], "Failing", "{shown}");
     let (status, refused) = body_json(h.router(), post(&at("merge"), unsure, &op)).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(refused["error"].as_str().unwrap().contains("the check says: Failing"), "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("the check says: Failing; guard: no;"), "{refused}");
+    assert_eq!(shown["question"]["changes"]["answers"][0]["stand"], "object");
     let (status, merged) = body_json(h.router(), post(&at("merge"), body.clone(), &op)).await;
     assert_eq!((status, merged["status"].as_str()), (StatusCode::OK, Some("merged")));
     let task = board.get(id).unwrap();
@@ -953,7 +964,7 @@ impl SettingsStore for OneSetting {
     fn overview(&self) -> Result<Overview, SettingsError> {
         let values = [("enabled".to_string(), self.0.lock().unwrap().clone())].into_iter().collect();
         let group = Group { id: "check".into(), schema: json!({ "type": "object" }), values };
-        Ok(Overview { sections: vec![group], plugins: vec![], restart_needed: true })
+        Ok(Overview { sections: vec![group], plugins: vec![], publishes: vec![], restart_needed: true })
     }
 
     fn change(&self, change: &Change) -> Result<Vec<String>, SettingsError> {
@@ -1024,4 +1035,41 @@ async fn settings_are_read_by_viewers_and_changed_by_admins() {
     assert_eq!((status, &ready["result"]), (StatusCode::OK, &json!("p is ready")));
     let log = format!("{:?}", h.security.audit_log_snapshot());
     assert!(log.contains(&format!("human:{admin_id} set [check] enabled to true")), "{log}");
+}
+
+#[tokio::test]
+async fn a_card_is_given_a_provider() {
+    use wyrtloom_core::frontend::ProviderInfo;
+    let mut h = Harness::new();
+    let info = |id: Option<&str>| ProviderInfo { id: id.map(Into::into), name: "nous".into(), model: "m".into(), runs_commands: false };
+    Arc::get_mut(&mut h.state.inner).expect("not shared yet").providers = vec![info(None), info(Some("large"))];
+    let token = |name: &str, role: Role| {
+        h.create_user(name, "pw-for-tests-1", vec![role.clone()]);
+        let user = h.state.inner.users.authenticate(name, "pw-for-tests-1").unwrap();
+        h.mint_token(&user.id, vec![role], state::now_unix() + 600, &format!("n-{name}"))
+    };
+    let (op, viewer) = (token("op", Role::Operator), token("view", Role::Viewer));
+    let send = |method: &str, path: &str, body: serde_json::Value, who: &str| {
+        h.signed_request(method, path, body.to_string().as_bytes(), Some(who))
+    };
+    let (_, offered) = body_json(h.router(), h.signed_request("GET", "/api/providers", b"", Some(&viewer))).await;
+    assert_eq!((offered["providers"][0]["id"].is_null(), &offered["providers"][1]["id"]), (true, &json!("large")));
+
+    let new = |provider: &str| send("POST", "/api/tasks", json!({ "title": "t", "provider": provider }), &op);
+    assert_eq!(status_of(h.router(), new("evil")).await, StatusCode::BAD_REQUEST);
+    let (status, made) = body_json(h.router(), new("large")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id: uuid::Uuid = serde_json::from_value(made["id"].clone()).unwrap();
+    let provider = || h.state.inner.board.get(id).unwrap().provider;
+    assert_eq!(provider().as_deref(), Some("large"));
+
+    let put = |provider: serde_json::Value, who: &str| send("PUT", &format!("/api/tasks/{id}/provider"), json!({ "provider": provider }), who);
+    assert_eq!(status_of(h.router(), put(json!(null), &viewer)).await, StatusCode::FORBIDDEN);
+    assert_eq!(status_of(h.router(), put(json!("evil"), &op)).await, StatusCode::BAD_REQUEST);
+    assert_eq!(status_of(h.router(), put(json!(null), &op)).await, StatusCode::OK);
+    assert_eq!(provider(), None);
+    for s in [TaskState::Todo, TaskState::Ready, TaskState::Running] {
+        h.state.inner.board.transition(id, s, "agent".into(), None).unwrap();
+    }
+    assert_eq!(status_of(h.router(), put(json!("large"), &op)).await, StatusCode::CONFLICT);
 }
