@@ -19,7 +19,7 @@ pub const CONTRACT: &str = "wyrtloom.http";
 
 /// Additions raise the middle number. Anything that breaks a client raises the first.
 pub fn version() -> SemVer {
-    SemVer::new(1, 2, 0)
+    SemVer::new(1, 3, 0)
 }
 
 /// `GET /api/contract`
