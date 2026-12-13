@@ -10,9 +10,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde_json::json;
-use wyrtloom_client::contract::{AcceptSkillBody, CheckSkillBody, FoundSkills, RefuseSkillBody, SkillChecksInfo, SkillFiles, SkillRun, SkillRuns, Skills, SkillsBody, TakeInSkillBody, WriteSkillBody};
+use wyrtloom_client::contract::{AcceptSkillBody, CheckSkillBody, DownloadSkillBody, FoundSkills, OnlineSkills, RefuseSkillBody, SearchSkillsBody, SkillChecksInfo, SkillFiles, SkillRun, SkillRuns, SkillSourceInfo, SkillSources, Skills, SkillsBody, TakeInSkillBody, WriteSkillBody};
 use wyrtloom_core::kanban::KanbanError;
 use wyrtloom_core::record;
+use wyrtloom_core::skill_source::{NamedSource, SourceError};
 use wyrtloom_core::skill_watch::SkillChecks;
 use wyrtloom_core::skills::{SkillChange, SkillError, SkillStore, MAX_CHOSEN};
 use wyrtloom_core::workspace::mark_invisible;
@@ -105,6 +106,62 @@ pub async fn take_in(State(state): State<AppState>, Extension(ctx): Extension<Au
     let used = with_store(&state, move |s| s.take_in(&body.path, by)).await;
     if let Ok(used) = &used {
         audit_change(&state, &ctx, &format!("took in the skill {} ({})", used.name, used.checksum));
+    }
+    answer(used)
+}
+
+pub async fn sources(State(state): State<AppState>) -> Response {
+    let sources = state.inner.skill_sources.iter().map(|s| SkillSourceInfo { name: s.name.clone(), title: s.title.clone() });
+    answer(Ok(SkillSources { sources: sources.collect() }))
+}
+
+#[allow(clippy::result_large_err)]
+fn source(state: &AppState, name: &str) -> Result<NamedSource, Response> {
+    let found = state.inner.skill_sources.iter().find(|s| s.name == name);
+    found.cloned().ok_or_else(|| err(StatusCode::NOT_FOUND, "there is no such place to look for skills"))
+}
+
+/// What is searched for may leave this computer, so it is recorded.
+pub async fn search_online(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(body): Json<SearchSkillsBody>,
+) -> Response {
+    let source = match source(&state, &name) {
+        Ok(source) => source,
+        Err(refused) => return refused,
+    };
+    let what = format!("looked for skills in {name} with {:?}", body.text.chars().take(200).collect::<String>());
+    let found = match tokio::task::spawn_blocking(move || source.search(&body.text)).await {
+        Ok(found) => found,
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "the search failed"),
+    };
+    if !matches!(found, Err(SourceError::Refused(_))) {
+        audit_change(&state, &ctx, &what);
+    }
+    match found {
+        Ok(found) => answer(Ok(OnlineSkills { found })),
+        Err(e @ SourceError::NotFound) => err(StatusCode::NOT_FOUND, &e.to_string()),
+        Err(SourceError::Refused(why)) => err(StatusCode::BAD_REQUEST, &why),
+        Err(e) => err(StatusCode::BAD_GATEWAY, &e.to_string()),
+    }
+}
+
+pub async fn download(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(body): Json<DownloadSkillBody>,
+) -> Response {
+    let source = match source(&state, &name) {
+        Ok(source) => source,
+        Err(refused) => return refused,
+    };
+    let (by, id) = (actor_of(&ctx), body.id.clone());
+    let used = with_store(&state, move |store| source.take_in(store, &id, by)).await;
+    if let Ok(used) = &used {
+        audit_change(&state, &ctx, &format!("took in the skill {} ({}) from {name}: {:?}", used.name, used.checksum, body.id));
     }
     answer(used)
 }

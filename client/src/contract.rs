@@ -10,6 +10,7 @@ use wyrtloom_core::kanban::{Task, TaskState, Work};
 use wyrtloom_core::logger::CallLog;
 use wyrtloom_core::router::Offered;
 use wyrtloom_core::settings::Values;
+use wyrtloom_core::skill_source::OnlineSkill;
 use wyrtloom_core::skill_watch::ChecksStatus;
 use wyrtloom_core::record::{Judgement, RunRecord, SkillRecord};
 use wyrtloom_core::skills::{Contents, FoundSkill, SkillInfo};
@@ -20,7 +21,7 @@ pub const CONTRACT: &str = "wyrtloom.http";
 
 /// Additions raise the middle number. Anything that breaks a client raises the first.
 pub fn version() -> SemVer {
-    SemVer::new(1, 4, 0)
+    SemVer::new(1, 5, 0)
 }
 
 /// `GET /api/contract`
@@ -133,6 +134,40 @@ pub struct AcceptSkillBody {
     /// That the person has seen what should be looked at first.
     #[serde(default)]
     pub confirmed: bool,
+}
+
+/// `GET /api/skill-sources`: where skills can be looked for on the web.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillSources {
+    pub sources: Vec<SkillSourceInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillSourceInfo {
+    pub name: String,
+    /// For people.
+    pub title: String,
+}
+
+/// `POST /api/skill-sources/:name/search`. The text may be sent to the source.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchSkillsBody {
+    pub text: String,
+}
+
+/// All texts in it are strangers'.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OnlineSkills {
+    pub found: Vec<OnlineSkill>,
+}
+
+/// `POST /api/skill-sources/:name/take-in`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DownloadSkillBody {
+    /// Of a skill that was found.
+    pub id: String,
 }
 
 /// `GET /api/skill-checks`

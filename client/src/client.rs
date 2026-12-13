@@ -193,6 +193,23 @@ impl<T: Transport> Client<T> {
         self.act("POST", &format!("/api/skills/{}/refuse", encoded(name)), Some(&body))
     }
 
+    /// Where skills can be looked for on the web.
+    pub fn skill_sources(&self) -> Result<Vec<SkillSourceInfo>> {
+        self.call::<SkillSources>("GET", "/api/skill-sources", NOTHING).map(|s| s.sources)
+    }
+
+    /// Look for skills in one of them. `text` may be sent there.
+    pub fn search_skills(&self, source: &str, text: &str) -> Result<Vec<wyrtloom_core::skill_source::OnlineSkill>> {
+        let path = format!("/api/skill-sources/{}/search", encoded(source));
+        self.call::<OnlineSkills>("POST", &path, Some(&SearchSkillsBody { text: text.into() })).map(|f| f.found)
+    }
+
+    /// Download a skill that was found. It then waits for a yes.
+    pub fn download_skill(&self, source: &str, id: &str) -> Result<UsedSkill> {
+        let path = format!("/api/skill-sources/{}/take-in", encoded(source));
+        self.call("POST", &path, Some(&DownloadSkillBody { id: id.into() }))
+    }
+
     /// What checks skills, and how it did in its test.
     pub fn skill_checks(&self) -> Result<SkillChecksInfo> {
         self.call("GET", "/api/skill-checks", NOTHING)

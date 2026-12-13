@@ -144,6 +144,7 @@ impl Dashboard {
                 workspace: core.workspace,
                 skills: core.skills,
                 skill_checks: core.skill_checks,
+                skill_sources: core.skill_sources,
                 recorder: core.recorder,
                 providers: core.providers,
                 settings: core.settings,

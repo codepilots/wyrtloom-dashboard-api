@@ -225,6 +225,24 @@ pub fn route_table() -> Vec<RouteSpec> {
             handler: post(skills::test_checks),
         },
         RouteSpec {
+            method: "GET",
+            path: "/api/skill-sources",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: get(skills::sources),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/skill-sources/:name/search",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(skills::search_online),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/skill-sources/:name/take-in",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(skills::download),
+        },
+        RouteSpec {
             method: "POST",
             path: "/api/skill-folders/look",
             auth: RequiredAuth::Role(Role::Admin),

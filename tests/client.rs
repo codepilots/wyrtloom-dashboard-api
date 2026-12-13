@@ -70,6 +70,7 @@ fn serve() -> Server {
             recorder: None,
             skills: Some(Arc::new(skills)),
             skill_checks: None,
+            skill_sources: vec![],
             providers: vec![provider(None), provider(Some("large"))],
             settings: None,
             calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
@@ -139,6 +140,7 @@ fn a_client_goes_from_signing_up_to_merged_work() {
     client.accept_skill("tidy", &old, false).unwrap();
     assert!(client.skill_files("tidy", &old).unwrap()["SKILL.md"].as_ref().unwrap().ends_with("Old."));
     assert!(!client.skill_checks().unwrap().on);
+    assert!(client.skill_sources().unwrap().is_empty() && client.search_skills("hub", "pdf").is_err());
     for refused in [client.test_skill_checks(), client.check_skill("tidy", &old)] {
         assert!(matches!(refused, Err(Error::Refused { status: 409, .. })));
     }
@@ -175,6 +177,7 @@ fn a_client_goes_from_signing_up_to_merged_work() {
             asked_at: Timestamp::now(),
             plan: None,
             changes: Some(Proposal { commit, result: "did it".into(), check: None, answers: vec![] }),
+            wish: None,
         };
         server.board.ask(id, "agent".into(), question.clone(), Checkpoint::new("p")).unwrap();
         question.id

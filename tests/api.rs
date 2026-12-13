@@ -66,6 +66,7 @@ fn build_state() -> (AppState, Arc<SecurityModule>) {
         recorder: None,
         skills: None,
         skill_checks: None,
+        skill_sources: vec![],
         providers: vec![],
         settings: None,
         calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
@@ -556,6 +557,7 @@ async fn answering_a_blocked_agent() {
             asked_at: wyrtloom_core::types::Timestamp::now(),
             plan: None,
             changes: None,
+            wish: None,
         };
         let q = question.id;
         board.ask(id, "agent".into(), question, Checkpoint::new("SAVED-TURN")).unwrap();
@@ -635,6 +637,7 @@ async fn approving_a_split_and_cancelling_it() {
                 limits: Limits { max_depth: 3, max_parts: 5, max_cards },
             }),
             changes: None,
+            wish: None,
         };
         let q = question.id;
         board.ask(id, "agent".into(), question, Checkpoint::new("p")).unwrap();
@@ -787,6 +790,7 @@ async fn looking_over_and_merging_changes() {
         asked_at: wyrtloom_core::types::Timestamp::now(),
         plan: None,
         changes: Some(Proposal { commit, result: "did it".into(), check: Some(check), answers: vec![answer] }),
+        wish: None,
     };
     let body = json!({ "question_id": question.id, "confirmed": true });
     let unsure = json!({ "question_id": question.id });
@@ -1365,4 +1369,54 @@ async fn only_admins_start_checks_of_skills() {
     assert_eq!(*checks.0.lock().unwrap(), [format!("human:{admin_id}"), "tidy".into()]);
     let log = format!("{:?}", h.security.audit_log_snapshot());
     assert!(log.contains("started the test") && log.contains("had the skill tidy (ab) checked") && !log.contains("skill gone"), "{log}");
+}
+
+/// Finds one skill, and says what it was asked.
+#[derive(Default)]
+struct Web(std::sync::Mutex<Vec<String>>);
+
+impl wyrtloom_core::skill_source::SkillSource for Web {
+    fn search(&self, text: &str, _: usize) -> Result<Vec<wyrtloom_core::skill_source::OnlineSkill>, wyrtloom_core::skill_source::SourceError> {
+        self.0.lock().unwrap().push(text.into());
+        if text == "down" {
+            return Err(wyrtloom_core::skill_source::SourceError::Unavailable("no answer".into()));
+        }
+        Ok(vec![wyrtloom_core::skill_source::OnlineSkill { id: "ann/pdf".into(), ..Default::default() }])
+    }
+    fn fetch(&self, id: &str) -> Result<wyrtloom_core::skills::Bundle, wyrtloom_core::skill_source::SourceError> {
+        self.0.lock().unwrap().push(id.into());
+        Err(wyrtloom_core::skill_source::SourceError::NotFound)
+    }
+}
+
+#[tokio::test]
+async fn only_admins_look_for_skills_on_the_web() {
+    let mut h = Harness::new();
+    let web = Arc::new(Web::default());
+    let source = wyrtloom_core::skill_source::NamedSource { name: "hub".into(), title: "Hub".into(), source: web.clone() };
+    Arc::get_mut(&mut h.state.inner).expect("not shared yet").skill_sources = vec![source];
+    let token = |h: &Harness, name: &str, role: Role| {
+        h.create_user(name, "pw-for-tests-1", vec![role.clone()]);
+        let user = h.state.inner.users.authenticate(name, "pw-for-tests-1").unwrap();
+        h.mint_token(&user.id, vec![role], state::now_unix() + 600, &format!("n-{name}"))
+    };
+    let (admin, op) = (token(&h, "ad", Role::Admin), token(&h, "op", Role::Operator));
+    let post = |path: &str, body: serde_json::Value, who: &str| h.signed_request("POST", path, body.to_string().as_bytes(), Some(who));
+    let (_, listed) = body_json(h.router(), h.signed_request("GET", "/api/skill-sources", b"", Some(&op))).await;
+    assert_eq!(listed, json!({ "sources": [{ "name": "hub", "title": "Hub" }] }));
+
+    let (search, take) = ("/api/skill-sources/hub/search", "/api/skill-sources/hub/take-in");
+    for refused in [post(search, json!({ "text": "pdf" }), &op), post(take, json!({ "id": "ann/pdf" }), &op)] {
+        assert_eq!(status_of(h.router(), refused).await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(status_of(h.router(), post(search, json!({ "text": " " }), &admin)).await, StatusCode::BAD_REQUEST);
+    assert!(web.0.lock().unwrap().is_empty());
+    let (_, found) = body_json(h.router(), post(search, json!({ "text": "pdf" }), &admin)).await;
+    assert_eq!(found["found"][0]["id"], "ann/pdf");
+    assert_eq!(status_of(h.router(), post(search, json!({ "text": "down" }), &admin)).await, StatusCode::BAD_GATEWAY);
+    assert_eq!(status_of(h.router(), post("/api/skill-sources/no/search", json!({ "text": "pdf" }), &admin)).await, StatusCode::NOT_FOUND);
+    // This host keeps no skills.
+    assert_eq!(status_of(h.router(), post(take, json!({ "id": "ann/pdf" }), &admin)).await, StatusCode::CONFLICT);
+    assert_eq!(*web.0.lock().unwrap(), ["pdf", "down"]);
+    assert!(format!("{:?}", h.security.audit_log_snapshot()).contains("looked for skills in hub"));
 }
