@@ -23,6 +23,7 @@ use wyrtloom_core::logger::{CallLog, CallLogger, CallOutcome, ToolUse};
 use wyrtloom_core::provider::Usage;
 use wyrtloom_core::kanban::{Checkpoint, KanbanBoard, NewTask, Proposal, Question, TaskState};
 use wyrtloom_core::persistence::PersistenceProvider;
+use wyrtloom_core::skills::UsedSkill;
 use wyrtloom_core::security::{SecurityModule, SecurityPolicy};
 use wyrtloom_core::users::{NewUser, Role, UserDirectory};
 use wyrtloom_core::check::{Checked, Verdict};
@@ -1280,6 +1281,22 @@ async fn skills_are_accepted_by_admins_and_given_to_cards_by_operators() {
         assert_eq!(status_of(h.router(), put(skills, &op)).await, StatusCode::OK);
         assert_eq!(h.state.inner.board.get(id.parse().unwrap()).unwrap().skills, kept);
     }
+    // A run with it ends, which the board notes.
+    let board = h.state.inner.board.clone();
+    let card: uuid::Uuid = id.parse().unwrap();
+    board.request_run(card, "human:a".into(), None).unwrap();
+    board.claim(card, "agent:w".into()).unwrap();
+    board.transition(card, TaskState::Running, "agent:w".into(), None).unwrap();
+    let mut kept = Checkpoint::new("p");
+    kept.opened = vec![UsedSkill { name: "tidy".into(), checksum: checksum.to_string() }];
+    board.keep(card, &kept).unwrap();
+    board.complete(card, "agent:w".into(), "completed".into(), "ok".into()).unwrap();
+    let of = |who: &str| h.signed_request("GET", "/api/skills/tidy/record", b"", Some(who));
+    assert_eq!(status_of(h.router(), of(&viewer)).await, StatusCode::FORBIDDEN);
+    let (_, runs) = body_json(h.router(), of(&op)).await;
+    assert_eq!(runs["record"]["versions"], json!([{ "checksum": checksum, "runs": { "good": 0, "mixed": 0, "bad": 0, "unknown": 1 } }]));
+    assert_eq!((&runs["runs"][0]["title"], &runs["runs"][0]["run"]["ending"]), (&json!("t"), &json!("finished")));
+
     let change = |who: &str| send("PATCH", "/api/skills/tidy", json!({ "on": false }), who);
     for refused in [put(json!(null), &viewer), accept(true, &op), change(&op), take(path, &op), send("POST", "/api/skill-folders/look", json!(null), &op)] {
         assert_eq!(status_of(h.router(), refused).await, StatusCode::FORBIDDEN);

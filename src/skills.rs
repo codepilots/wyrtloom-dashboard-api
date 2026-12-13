@@ -10,8 +10,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde_json::json;
-use wyrtloom_client::contract::{AcceptSkillBody, FoundSkills, RefuseSkillBody, SkillFiles, Skills, SkillsBody, TakeInSkillBody, WriteSkillBody};
+use wyrtloom_client::contract::{AcceptSkillBody, FoundSkills, RefuseSkillBody, SkillFiles, SkillRun, SkillRuns, Skills, SkillsBody, TakeInSkillBody, WriteSkillBody};
 use wyrtloom_core::kanban::KanbanError;
+use wyrtloom_core::record;
 use wyrtloom_core::skills::{SkillChange, SkillError, SkillStore, MAX_CHOSEN};
 use wyrtloom_core::workspace::mark_invisible;
 
@@ -68,6 +69,30 @@ pub async fn get(State(state): State<AppState>, Path(name): Path<String>) -> Res
 pub async fn contents(State(state): State<AppState>, Path((name, checksum)): Path<(String, String)>) -> Response {
     let read = with_store(&state, move |s| s.contents(&name, &checksum)).await;
     answer(read.map(|files| SkillFiles { files: files.into_iter().map(|(p, text)| (p, text.map(|t| mark_invisible(&t)))).collect() }))
+}
+
+/// Runs that are summed up, and those that are named one by one.
+const MAX_RUNS: usize = 5000;
+const MAX_NAMED: usize = 50;
+
+/// How cards went whose agent had the skill. The board knows that, and not the store.
+pub async fn record(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    let known = name.clone();
+    if let Err(refused) = with_store(&state, move |s| s.get(&known).map(|_| ())).await {
+        return refused;
+    }
+    let board = state.inner.board.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let all = board.records(MAX_RUNS)?;
+        let record = record::of_skill(&all, &name);
+        let with = all.into_iter().filter(|run| run.version_of(&name).is_some()).take(MAX_NAMED);
+        let runs = with.map(|run| SkillRun { title: board.get(run.card).ok().map(|c| c.title), judgement: run.judgement(), run }).collect();
+        Ok::<_, KanbanError>(SkillRuns { record, runs })
+    });
+    match read.await {
+        Ok(Ok(found)) => answer(Ok(found)),
+        _ => err(StatusCode::INTERNAL_SERVER_ERROR, "the record could not be read"),
+    }
 }
 
 pub async fn look(State(state): State<AppState>) -> Response {

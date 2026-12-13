@@ -163,6 +163,11 @@ impl<T: Transport> Client<T> {
         self.call::<SkillFiles>("GET", &path, NOTHING).map(|f| f.files)
     }
 
+    /// How cards went with it.
+    pub fn skill_record(&self, name: &str) -> Result<SkillRuns> {
+        self.call("GET", &format!("/api/skills/{}/record", encoded(name)), NOTHING)
+    }
+
     /// Needs the role Admin, as does all that follows but choosing.
     pub fn find_skills(&self) -> Result<Vec<FoundSkill>> {
         self.call::<FoundSkills>("POST", "/api/skill-folders/look", NOTHING).map(|f| f.found)

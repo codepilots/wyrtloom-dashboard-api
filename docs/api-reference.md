@@ -77,6 +77,7 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | POST | `/api/skills` | `Role(Admin)` |
 | GET | `/api/skills/:name` | `Role(Operator)` |
 | PATCH | `/api/skills/:name` | `Role(Admin)` |
+| GET | `/api/skills/:name/record` | `Role(Operator)` |
 | GET | `/api/skills/:name/versions/:checksum` | `Role(Operator)` |
 | POST | `/api/skills/:name/accept` | `Role(Admin)` |
 | POST | `/api/skills/:name/refuse` | `Role(Admin)` |
@@ -421,6 +422,7 @@ Advice for agents that cards can be given. **All names, texts and paths in a ski
 |---|---|---|
 | GET `/api/skills` | | `{ "on", "skills": [{ "name", "description", "tokens", "needs", "current", "waiting", "on", "projects" }] }`. The outer `on` is false if the host keeps no skills |
 | GET `/api/skills/:name` | | `{ "skill", "versions", "history" }`, newest first |
+| GET `/api/skills/:name/record` | | `{ "record": { "versions": [{ "checksum", "runs" }], "passed_over", "without" }, "runs": [{ "title", "judgement", "run" }] }`. How cards went with it. `runs` in a version, and `without` for cards without any skill, are `{ "good", "mixed", "bad", "unknown" }`. The last 50 runs are named |
 | GET `/api/skills/:name/versions/:checksum` | | `{ "files": { "SKILL.md": "…" } }`, with `null` for what is not text, and invisible characters spelt out |
 | POST `/api/skill-folders/look` | | `{ "found": [{ "path", "name", "description", "held", "problem" }] }`, from the folders in the settings |
 | POST `/api/skill-folders/take-in` | `{ "path" }`, as found | `{ "name", "checksum" }`. It then waits for a yes |
@@ -428,7 +430,7 @@ Advice for agents that cards can be given. **All names, texts and paths in a ski
 | POST `/api/skills/:name/accept` | `{ "checksum", "confirmed" }` | Agents get this version from now on. Also to go back to an earlier one |
 | POST `/api/skills/:name/refuse` | `{ "checksum" }` | Agents never get it |
 | PATCH `/api/skills/:name` | `{ "on", "projects" }`, either or both | |
-| PUT `/api/tasks/:id/skills` | `{ "skills": ["a"] }`, `[]` for none, or `null` if nobody has chosen | Also `skills` in `POST /api/tasks`. At most three |
+| PUT `/api/tasks/:id/skills` | `{ "skills": ["a"] }`, `[]` for none, or `null` if nobody has chosen, and then the agent may look for one | Also `skills` in `POST /api/tasks`. At most three |
 
 - **`needs`:** `[{ "kind", "which", "stated" }]`. `stated` is false if it was only found in the files.
 - **Errors:** `400` — refused, with the reason. `404` — no such skill or version. `409` — skills are turned off, the card is running, or the version has lines to look at first:

@@ -184,6 +184,12 @@ pub fn route_table() -> Vec<RouteSpec> {
         },
         RouteSpec {
             method: "GET",
+            path: "/api/skills/:name/record",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: get(skills::record),
+        },
+        RouteSpec {
+            method: "GET",
             path: "/api/skills/:name/versions/:checksum",
             auth: RequiredAuth::Role(Role::Operator),
             handler: get(skills::contents),

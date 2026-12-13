@@ -145,6 +145,9 @@ fn a_client_goes_from_signing_up_to_merged_work() {
     assert!(client.take_in_skill("/etc").is_err());
     client.choose_skills(id, Some(vec!["tidy".into()])).unwrap();
     assert_eq!(client.task(id).unwrap().skills, Some(vec!["tidy".into()]));
+    let runs = client.skill_record("tidy").unwrap();
+    assert!(runs.runs.is_empty() && runs.record.versions.is_empty(), "the card has not run");
+    assert!(matches!(client.skill_record("nothing"), Err(Error::Refused { status: 404, .. })));
 
     client.execute(id, Some("do it".into())).unwrap();
     let card = client.task(id).unwrap();

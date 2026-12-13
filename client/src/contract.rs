@@ -10,6 +10,7 @@ use wyrtloom_core::kanban::{Task, TaskState, Work};
 use wyrtloom_core::logger::CallLog;
 use wyrtloom_core::router::Offered;
 use wyrtloom_core::settings::Values;
+use wyrtloom_core::record::{Judgement, RunRecord, SkillRecord};
 use wyrtloom_core::skills::{Contents, FoundSkill, SkillInfo};
 use wyrtloom_core::types::SemVer;
 use wyrtloom_core::workspace::{Changes, Project};
@@ -18,7 +19,7 @@ pub const CONTRACT: &str = "wyrtloom.http";
 
 /// Additions raise the middle number. Anything that breaks a client raises the first.
 pub fn version() -> SemVer {
-    SemVer::new(1, 1, 0)
+    SemVer::new(1, 2, 0)
 }
 
 /// `GET /api/contract`
@@ -85,6 +86,22 @@ pub struct Skills {
 pub struct SkillFiles {
     /// By path. `null` for a file that is not text.
     pub files: Contents,
+}
+
+/// `GET /api/skills/:name/record`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillRuns {
+    pub record: SkillRecord,
+    /// The newest runs whose agent had it.
+    pub runs: Vec<SkillRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillRun {
+    /// Of the card. `None` if it is not there any more.
+    pub title: Option<String>,
+    pub judgement: Judgement,
+    pub run: RunRecord,
 }
 
 /// `POST /api/skill-folders/look`

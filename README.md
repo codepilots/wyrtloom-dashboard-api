@@ -131,6 +131,7 @@ Failure → `401` (auth) / `403` (RBAC).
 | POST   | `/api/skills`                 | Role: Admin          |
 | GET    | `/api/skills/:name`           | Role: Operator       |
 | PATCH  | `/api/skills/:name`           | Role: Admin          |
+| GET    | `/api/skills/:name/record`    | Role: Operator       |
 | GET    | `/api/skills/:name/versions/:checksum` | Role: Operator       |
 | POST   | `/api/skills/:name/accept`    | Role: Admin          |
 | POST   | `/api/skills/:name/refuse`    | Role: Admin          |
