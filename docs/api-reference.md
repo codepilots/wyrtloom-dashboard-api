@@ -81,6 +81,9 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | GET | `/api/skills/:name/versions/:checksum` | `Role(Operator)` |
 | POST | `/api/skills/:name/accept` | `Role(Admin)` |
 | POST | `/api/skills/:name/refuse` | `Role(Admin)` |
+| POST | `/api/skills/:name/check` | `Role(Admin)` |
+| GET | `/api/skill-checks` | `Role(Operator)` |
+| POST | `/api/skill-checks/test` | `Role(Admin)` |
 | POST | `/api/skill-folders/look` | `Role(Admin)` |
 | POST | `/api/skill-folders/take-in` | `Role(Admin)` |
 | GET | `/api/projects` | `Role(Viewer)` |
@@ -429,11 +432,16 @@ Advice for agents that cards can be given. **All names, texts and paths in a ski
 | POST `/api/skills` | `{ "text" }`, a whole `SKILL.md` | the same. The other files stay as in the version in use |
 | POST `/api/skills/:name/accept` | `{ "checksum", "confirmed" }` | Agents get this version from now on. Also to go back to an earlier one |
 | POST `/api/skills/:name/refuse` | `{ "checksum" }` | Agents never get it |
+| POST `/api/skills/:name/check` | `{ "checksum" }` | `202`. It is checked soon, and the result is then in `reviews` of that version |
+| GET `/api/skill-checks` | | `{ "on", "checkers": [{ "name", "model", "test" }], "without_yes": { "new", "updates" }, "passed", "testing", "checking", "done" }`. `test` is the last result for that model, or `null`. `testing` is `[done, all]` while a test runs. `done` grows with each version that was checked |
+| POST `/api/skill-checks/test` | | `202`. Calls a model 20 times for each checker |
 | PATCH `/api/skills/:name` | `{ "on", "projects" }`, either or both | |
 | PUT `/api/tasks/:id/skills` | `{ "skills": ["a"] }`, `[]` for none, or `null` if nobody has chosen, and then a plugin may pick some, or the agent look for one | Also `skills` in `POST /api/tasks`. At most three |
 
+- **`reviews`** in a version: `[{ "checker", "model", "at", "report": { "verdict", "why", "deeds": [{ "what", "verdict", "path", "quote" }], "needs" } }]`. A verdict is `fine`, `unsure` or `harmful`. The texts are a model's.
+- **`unseen`** in a skill: the version in use was accepted after a check, and no person has agreed to it yet. Accepting it once more does that.
 - **`needs`:** `[{ "kind", "which", "stated" }]`. `stated` is false if it was only found in the files.
-- **Errors:** `400` — refused, with the reason. `404` — no such skill or version. `409` — skills are turned off, the card is running, or the version has lines to look at first:
+- **Errors:** `400` — refused, with the reason. `404` — no such skill or version. `409` — skills are turned off, the card is running, nothing checks skills, or the version has lines to look at first or was found harmful:
   these are in `signs`, and `confirmed` says that the person has seen them.
 
 ### GET `/api/workspace`

@@ -193,6 +193,22 @@ impl<T: Transport> Client<T> {
         self.act("POST", &format!("/api/skills/{}/refuse", encoded(name)), Some(&body))
     }
 
+    /// What checks skills, and how it did in its test.
+    pub fn skill_checks(&self) -> Result<SkillChecksInfo> {
+        self.call("GET", "/api/skill-checks", NOTHING)
+    }
+
+    /// Start that test. It calls a model for each of its skills.
+    pub fn test_skill_checks(&self) -> Result<()> {
+        self.act("POST", "/api/skill-checks/test", NOTHING)
+    }
+
+    /// Have a version checked again soon.
+    pub fn check_skill(&self, name: &str, checksum: &str) -> Result<()> {
+        let body = CheckSkillBody { checksum: checksum.into() };
+        self.act("POST", &format!("/api/skills/{}/check", encoded(name)), Some(&body))
+    }
+
     pub fn change_skill(&self, name: &str, change: &SkillChange) -> Result<()> {
         self.act("PATCH", &format!("/api/skills/{}", encoded(name)), Some(change))
     }

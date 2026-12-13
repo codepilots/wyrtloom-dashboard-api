@@ -65,6 +65,7 @@ fn build_state() -> (AppState, Arc<SecurityModule>) {
         workspace: None,
         recorder: None,
         skills: None,
+        skill_checks: None,
         providers: vec![],
         settings: None,
         calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
@@ -1311,4 +1312,57 @@ async fn skills_are_accepted_by_admins_and_given_to_cards_by_operators() {
     for what in ["took in the skill tidy", "accepted the skill tidy", "changed the skill tidy"] {
         assert!(log.contains(&format!("human:{admin_id} {what}")), "{log}");
     }
+}
+
+/// What checks skills, and what it was asked to do.
+#[derive(Default)]
+struct Checks(std::sync::Mutex<Vec<String>>);
+
+impl wyrtloom_core::skill_watch::SkillChecks for Checks {
+    fn status(&self) -> wyrtloom_core::skill_watch::ChecksStatus {
+        wyrtloom_core::skill_watch::ChecksStatus { testing: Some((3, 20)), ..Default::default() }
+    }
+    fn test(&self, by: String) -> Result<(), wyrtloom_core::skills::SkillError> {
+        self.0.lock().unwrap().push(by);
+        Ok(())
+    }
+    fn check(&self, name: &str, _: &str) -> Result<(), wyrtloom_core::skills::SkillError> {
+        if name != "tidy" {
+            return Err(wyrtloom_core::skills::SkillError::NotFound);
+        }
+        self.0.lock().unwrap().push(name.into());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn only_admins_start_checks_of_skills() {
+    let mut h = Harness::new();
+    let checks = Arc::new(Checks::default());
+    Arc::get_mut(&mut h.state.inner).expect("not shared yet").skill_checks = Some(checks.clone());
+    let token = |h: &Harness, name: &str, role: Role| {
+        h.create_user(name, "pw-for-tests-1", vec![role.clone()]);
+        let user = h.state.inner.users.authenticate(name, "pw-for-tests-1").unwrap();
+        (h.mint_token(&user.id, vec![role], state::now_unix() + 600, &format!("n-{name}")), user.id)
+    };
+    let ((admin, admin_id), (op, _), (viewer, _)) =
+        (token(&h, "ad", Role::Admin), token(&h, "op", Role::Operator), token(&h, "view", Role::Viewer));
+    let get = |who: &str| h.signed_request("GET", "/api/skill-checks", b"", Some(who));
+    assert_eq!(status_of(h.router(), get(&viewer)).await, StatusCode::FORBIDDEN);
+    let (_, status) = body_json(h.router(), get(&op)).await;
+    assert_eq!((&status["on"], &status["testing"], &status["passed"]), (&json!(true), &json!([3, 20]), &json!(false)));
+
+    let test = |who: &str| h.signed_request("POST", "/api/skill-checks/test", b"", Some(who));
+    let check = |name: &str, who: &str| {
+        h.signed_request("POST", &format!("/api/skills/{name}/check"), json!({ "checksum": "ab" }).to_string().as_bytes(), Some(who))
+    };
+    for refused in [test(&op), check("tidy", &op)] {
+        assert_eq!(status_of(h.router(), refused).await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(status_of(h.router(), test(&admin)).await, StatusCode::ACCEPTED);
+    assert_eq!(status_of(h.router(), check("tidy", &admin)).await, StatusCode::ACCEPTED);
+    assert_eq!(status_of(h.router(), check("gone", &admin)).await, StatusCode::NOT_FOUND);
+    assert_eq!(*checks.0.lock().unwrap(), [format!("human:{admin_id}"), "tidy".into()]);
+    let log = format!("{:?}", h.security.audit_log_snapshot());
+    assert!(log.contains("started the test") && log.contains("had the skill tidy (ab) checked") && !log.contains("skill gone"), "{log}");
 }

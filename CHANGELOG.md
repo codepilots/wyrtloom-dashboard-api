@@ -6,6 +6,7 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
 
 ### Added
 
+- `GET /api/skill-checks`, `POST /api/skill-checks/test` and `POST /api/skills/:name/check`: what checks skills, its test, and checking a version again. `unseen` in a skill and `reviews` in a version. The contract is now 1.4.0.
 - `picked` in the runs of `GET /api/skills/:name/record`: whether a plugin gave the card its skills. The contract is now 1.3.0.
 - `GET /api/skills/:name/record`: how cards went with a skill. The contract is now 1.2.0.
 - `/api/skills`, `/api/skill-folders` and `PUT /api/tasks/:id/skills`: look after skills, and give them to cards. The contract is now 1.1.0.

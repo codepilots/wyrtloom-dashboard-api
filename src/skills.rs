@@ -10,9 +10,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde_json::json;
-use wyrtloom_client::contract::{AcceptSkillBody, FoundSkills, RefuseSkillBody, SkillFiles, SkillRun, SkillRuns, Skills, SkillsBody, TakeInSkillBody, WriteSkillBody};
+use wyrtloom_client::contract::{AcceptSkillBody, CheckSkillBody, FoundSkills, RefuseSkillBody, SkillChecksInfo, SkillFiles, SkillRun, SkillRuns, Skills, SkillsBody, TakeInSkillBody, WriteSkillBody};
 use wyrtloom_core::kanban::KanbanError;
 use wyrtloom_core::record;
+use wyrtloom_core::skill_watch::SkillChecks;
 use wyrtloom_core::skills::{SkillChange, SkillError, SkillStore, MAX_CHOSEN};
 use wyrtloom_core::workspace::mark_invisible;
 
@@ -160,6 +161,49 @@ pub async fn change(
 ) -> Response {
     let what = format!("changed the skill {name}: on {:?}, projects {:?}", body.on, body.projects);
     decide(state, ctx, what, move |s, by| s.change(&name, &body, by)).await
+}
+
+/// Use what checks skills. It answers at once, as the work is done later.
+async fn with_checks(
+    state: AppState,
+    ctx: AuthContext,
+    what: String,
+    job: impl FnOnce(&dyn SkillChecks, String) -> Result<(), SkillError> + Send + 'static,
+) -> Response {
+    let Some(checks) = state.inner.skill_checks.clone() else {
+        return err(StatusCode::CONFLICT, "nothing checks skills here; an Admin can turn on a plugin for that in Settings");
+    };
+    let by = actor_of(&ctx);
+    let done = match tokio::task::spawn_blocking(move || job(&*checks, by)).await {
+        Ok(done) => done.map_err(refusal),
+        Err(_) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "the check could not be started")),
+    };
+    match done {
+        Ok(()) => {
+            audit_change(&state, &ctx, &what);
+            (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response()
+        }
+        Err(refused) => refused,
+    }
+}
+
+pub async fn checks(State(state): State<AppState>) -> Response {
+    let checks = state.inner.skill_checks.as_ref();
+    answer(Ok(SkillChecksInfo { on: checks.is_some(), status: checks.map(|c| c.status()).unwrap_or_default() }))
+}
+
+pub async fn test_checks(State(state): State<AppState>, Extension(ctx): Extension<AuthContext>) -> Response {
+    with_checks(state, ctx, "started the test of what checks skills".into(), |c, by| c.test(by)).await
+}
+
+pub async fn check(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(body): Json<CheckSkillBody>,
+) -> Response {
+    let what = format!("had the skill {name} ({}) checked", body.checksum);
+    with_checks(state, ctx, what, move |c, _| c.check(&name, &body.checksum)).await
 }
 
 /// Whether a card may be given these. What can change until it runs is looked at then.

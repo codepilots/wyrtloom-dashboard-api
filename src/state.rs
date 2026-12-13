@@ -16,6 +16,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use wyrtloom_core::kanban::KanbanBoard;
 use wyrtloom_core::settings::SettingsStore;
+use wyrtloom_core::skill_watch::SkillChecks;
 use wyrtloom_core::skills::SkillStore;
 use wyrtloom_core::persistence::{
     CollectionSpec, PersistenceProvider, Query, Record, StoreError,
@@ -73,6 +74,8 @@ pub struct Inner {
     pub recorder: Option<Arc<Recorder>>,
     /// `None` if the host keeps no skills.
     pub skills: Option<Arc<dyn SkillStore>>,
+    /// `None` if nothing checks skills.
+    pub skill_checks: Option<Arc<dyn SkillChecks>>,
     /// What cards may run with. The first is the usual one.
     pub providers: Vec<ProviderInfo>,
     /// The host's settings. `None` if it offers none.

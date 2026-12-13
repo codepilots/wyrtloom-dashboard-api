@@ -143,6 +143,7 @@ impl Dashboard {
                 board: core.board,
                 workspace: core.workspace,
                 skills: core.skills,
+                skill_checks: core.skill_checks,
                 recorder: core.recorder,
                 providers: core.providers,
                 settings: core.settings,

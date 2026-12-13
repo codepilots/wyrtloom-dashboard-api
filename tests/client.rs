@@ -69,6 +69,7 @@ fn serve() -> Server {
             workspace: Some(workspace.clone()),
             recorder: None,
             skills: Some(Arc::new(skills)),
+            skill_checks: None,
             providers: vec![provider(None), provider(Some("large"))],
             settings: None,
             calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
@@ -137,6 +138,10 @@ fn a_client_goes_from_signing_up_to_merged_work() {
     client.refuse_skill("tidy", &new).unwrap();
     client.accept_skill("tidy", &old, false).unwrap();
     assert!(client.skill_files("tidy", &old).unwrap()["SKILL.md"].as_ref().unwrap().ends_with("Old."));
+    assert!(!client.skill_checks().unwrap().on);
+    for refused in [client.test_skill_checks(), client.check_skill("tidy", &old)] {
+        assert!(matches!(refused, Err(Error::Refused { status: 409, .. })));
+    }
     client.change_skill("tidy", &SkillChange { projects: Some(vec!["notes".into()]), on: None }).unwrap();
     assert_eq!(client.skill("tidy").unwrap().versions.len(), 2);
     let skills = client.skills().unwrap();

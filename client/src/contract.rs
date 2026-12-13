@@ -10,6 +10,7 @@ use wyrtloom_core::kanban::{Task, TaskState, Work};
 use wyrtloom_core::logger::CallLog;
 use wyrtloom_core::router::Offered;
 use wyrtloom_core::settings::Values;
+use wyrtloom_core::skill_watch::ChecksStatus;
 use wyrtloom_core::record::{Judgement, RunRecord, SkillRecord};
 use wyrtloom_core::skills::{Contents, FoundSkill, SkillInfo};
 use wyrtloom_core::types::SemVer;
@@ -19,7 +20,7 @@ pub const CONTRACT: &str = "wyrtloom.http";
 
 /// Additions raise the middle number. Anything that breaks a client raises the first.
 pub fn version() -> SemVer {
-    SemVer::new(1, 3, 0)
+    SemVer::new(1, 4, 0)
 }
 
 /// `GET /api/contract`
@@ -132,6 +133,22 @@ pub struct AcceptSkillBody {
     /// That the person has seen what should be looked at first.
     #[serde(default)]
     pub confirmed: bool,
+}
+
+/// `GET /api/skill-checks`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillChecksInfo {
+    /// Whether anything checks skills.
+    pub on: bool,
+    #[serde(flatten)]
+    pub status: ChecksStatus,
+}
+
+/// `POST /api/skills/:name/check`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckSkillBody {
+    pub checksum: String,
 }
 
 /// `POST /api/skills/:name/refuse`
