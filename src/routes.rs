@@ -21,9 +21,10 @@ use wyrtloom_core::escalation::HumanResponse;
 use wyrtloom_core::kanban::{
     BlockReason, BlockedBy, KanbanError, NewTask, Task, TaskQuery, TaskState, Work,
 };
-use wyrtloom_core::settings::{Change, SettingsError};
+use wyrtloom_core::settings::{Change, SettingsError, Values};
+use wyrtloom_core::router;
 use wyrtloom_core::users::Role;
-use wyrtloom_core::workspace::{self, Branch, MergeError, Project, WorkspaceError};
+use wyrtloom_core::workspace::{self, Branch, MergeError, Project, Source, Workspace, WorkspaceError};
 
 use crate::auth::{enforce, AuthContext, RequiredAuth};
 use crate::session::{self, SessionPayload};
@@ -150,6 +151,12 @@ pub fn route_table() -> Vec<RouteSpec> {
             handler: get(providers),
         },
         RouteSpec {
+            method: "POST",
+            path: "/api/providers/offers",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(model_offers),
+        },
+        RouteSpec {
             method: "GET",
             path: "/api/projects",
             auth: RequiredAuth::Role(Role::Viewer),
@@ -184,6 +191,30 @@ pub fn route_table() -> Vec<RouteSpec> {
             path: "/api/workspace/enable",
             auth: RequiredAuth::Role(Role::Admin),
             handler: post(enable_workspace),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/workspace/offers",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(project_offers),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/workspace/look-again",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(look_again),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/projects/:name/waiting",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: get(project_waiting),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/projects/:name/take-over",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(take_over),
         },
         RouteSpec {
             method: "GET",
@@ -324,7 +355,51 @@ pub struct ProviderBody {
 #[serde(deny_unknown_fields)]
 pub struct EditProjectBody {
     pub path: String,
-    pub base: String,
+    /// Replace those it has.
+    pub settings: Option<Values>,
+    /// From pages that only know Git: changes this one setting.
+    pub base: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelOffersBody {
+    pub address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OffersBody {
+    /// A folder or an address.
+    pub source: String,
+}
+
+/// A project as chosen from the offers.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChosenProject {
+    pub name: String,
+    pub source: String,
+    pub workspace: String,
+    #[serde(default)]
+    pub settings: Values,
+    /// What the plugin said it will do, word for word.
+    pub agreed: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum AddProjectBody {
+    Chosen(ChosenProject),
+    /// From pages that know no offers, and from scripts.
+    Plain(Project),
+}
+
+/// Names the version, so that only what was shown gets into the folder.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeOverBody {
+    pub commit: String,
 }
 
 /// Names the question, so that only the changes that were shown are merged.
@@ -738,17 +813,39 @@ async fn get_workspace(State(state): State<AppState>) -> Response {
     let Ok(tasks) = state.inner.board.list(&TaskQuery::default()) else {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "board listing failed");
     };
-    let running = state.inner.workspace.as_ref().map(|w| w.projects());
+    let router = state.inner.workspace.clone();
+    let running = router.as_ref().map(|w| w.projects());
+    // Reads files, which must not hold up other requests.
+    let (asked, names) = (router.clone(), running.clone().unwrap_or_default());
+    let waiting = tokio::task::spawn_blocking(move || {
+        let count = |name: String| {
+            let waiting = asked.as_ref()?.waiting(&name).ok()??;
+            Some((name, waiting.files.len()))
+        };
+        names.into_iter().filter_map(count).collect::<std::collections::BTreeMap<_, _>>()
+    });
+    let waiting = waiting.await.unwrap_or_default();
+    let keeper = |p: &Project| router.as_ref()?.keepers().iter().find(|k| k.name == router.as_ref().map_or("", |r| r.keeper_of(p)));
     let projects: Vec<_> = cfg
         .projects
         .iter()
         .map(|p| {
             let cards = || tasks.iter().filter(|t| works_on(t, &p.name));
             let open = |t: &&Task| !matches!(t.state, TaskState::Done | TaskState::Archived);
+            let keeper = keeper(p);
+            let described = keeper.map(|k| k.workspace.project_settings());
             json!({
                 "name": p.name,
                 "path": p.path,
-                "base": p.base,
+                // For pages that only know Git.
+                "base": p.settings.get("base").and_then(|b| b.as_str()).unwrap_or("main"),
+                "workspace": keeper.map(|k| k.title.clone()).or(p.workspace.clone()),
+                "settings": described.as_ref().map_or(p.settings.clone(), |d| d.filled(&p.settings, |_| false)),
+                "schema": described.map(|d| d.schema()),
+                // Why it cannot be used, if so.
+                "off": router.as_ref().and_then(|r| r.off(&p.name)),
+                // Files of merged work that are not in the folder yet.
+                "waiting": waiting.get(&p.name).copied().unwrap_or(0),
                 // Not if the file was edited since the host started.
                 "active": running.as_ref().is_some_and(|names| names.contains(&p.name)),
                 "open_cards": cards().filter(open).count(),
@@ -758,6 +855,8 @@ async fn get_workspace(State(state): State<AppState>) -> Response {
         .collect();
     let body = json!({
         "enabled": running.is_some(),
+        // Whether a page can ask for offers.
+        "offers": running.is_some(),
         "can_prepare": state.inner.settings.as_ref().is_some_and(|s| s.can_prepare()),
         "restart_needed": running.is_none() && wyrtloom_config::workspace_enabled(&cfg),
         "projects": projects,
@@ -802,17 +901,126 @@ async fn enable_workspace(
 async fn add_project(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
-    Json(new): Json<Project>,
+    Json(new): Json<AddProjectBody>,
 ) -> Response {
-    let what = format!("added project '{}' at {}", new.name, new.path);
-    change_projects(state, ctx, what, move |projects, _| {
-        if projects.iter().any(|p| p.name == new.name) {
+    let (name, what) = match &new {
+        AddProjectBody::Plain(p) => (p.name.clone(), format!("added project '{}' at {}", p.name, p.path)),
+        AddProjectBody::Chosen(c) => {
+            let did = if c.agreed.is_empty() { String::new() } else { format!(", having agreed to: {}", c.agreed.join(" ")) };
+            (c.name.clone(), format!("added project '{}' at {} with {}{did}", c.name, c.source, c.workspace))
+        }
+    };
+    change_projects(state, ctx, what, move |router, projects, _| {
+        if projects.iter().any(|p| p.name == name) {
             return Err((StatusCode::CONFLICT, "there is already a project with that name".into()));
         }
-        projects.push(new);
+        projects.push(match new {
+            AddProjectBody::Plain(project) => project,
+            AddProjectBody::Chosen(c) => {
+                let refused = |why: String| (StatusCode::BAD_REQUEST, workspace::mark_invisible(&why));
+                // Before anything is made for it.
+                wyrtloom_config::check_project_name(&c.name).map_err(|e| refused(e.to_string()))?;
+                let made = Source::parse(&c.source)
+                    .and_then(|source| router.create(&c.workspace, &c.name, &source, &c.settings, &c.agreed));
+                made.map_err(|e| refused(e.to_string()))?
+            }
+        });
         Ok(())
     })
     .await
+}
+
+/// What each plugin could do with a folder or an address. Changes nothing.
+async fn project_offers(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(body): Json<OffersBody>,
+) -> Response {
+    let Some(router) = state.inner.workspace.clone() else {
+        return err(StatusCode::CONFLICT, "projects are turned off");
+    };
+    let source = match Source::parse(&body.source) {
+        Ok(source) => source,
+        Err(e) => return project_error(e),
+    };
+    // It tells what is on this computer. An address may hold a key, so it is not logged.
+    let place = match &source {
+        Source::Folder(path) => path,
+        Source::Address(_) => "an address",
+    };
+    audit_change(&state, &ctx, &workspace::mark_invisible(&format!("looked at {place} for a project")));
+    match tokio::task::spawn_blocking(move || router.offers(&source)).await {
+        Ok(offers) => (StatusCode::OK, Json(json!({ "offers": offers }))).into_response(),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "looking failed"),
+    }
+}
+
+/// Switch projects on again that can be used now.
+async fn look_again(State(state): State<AppState>) -> Response {
+    let Some(router) = state.inner.workspace.clone() else {
+        return err(StatusCode::CONFLICT, "projects are turned off");
+    };
+    let st = state.clone();
+    let looked = tokio::task::spawn_blocking(move || {
+        let _changing = lock_config(&st);
+        router.look_again();
+    });
+    match looked.await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "looking failed"),
+    }
+}
+
+/// Merged work that is not in the person's folder yet.
+async fn project_waiting(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    let Some(router) = state.inner.workspace.clone() else {
+        return err(StatusCode::CONFLICT, "projects are turned off");
+    };
+    match tokio::task::spawn_blocking(move || router.waiting(&name)).await {
+        Ok(Ok(changes)) => {
+            let changes = changes.map(|mut c| {
+                c.diff = workspace::mark_invisible(&c.diff);
+                c.files.iter_mut().for_each(|f| *f = workspace::mark_invisible(f));
+                c
+            });
+            (StatusCode::OK, Json(json!({ "changes": changes }))).into_response()
+        }
+        Ok(Err(e)) => project_error(e),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "looking failed"),
+    }
+}
+
+async fn take_over(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(name): Path<String>,
+    Json(body): Json<TakeOverBody>,
+) -> Response {
+    let Some(router) = state.inner.workspace.clone() else {
+        return err(StatusCode::CONFLICT, "projects are turned off");
+    };
+    // Before it happens, as some may be done when it fails.
+    let what = format!("put merged work of project '{name}' into its folder, version {}", body.commit);
+    audit_change(&state, &ctx, &workspace::mark_invisible(&what));
+    match tokio::task::spawn_blocking(move || router.take_over(&name, &body.commit)).await {
+        Ok(Ok(taken)) => {
+            let marked = |files: Vec<String>| files.iter().map(|f| workspace::mark_invisible(f)).collect::<Vec<_>>();
+            let body = json!({ "done": marked(taken.done), "left": marked(taken.left) });
+            (StatusCode::OK, Json(body)).into_response()
+        }
+        Ok(Err(e)) => project_error(e),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "taking over failed"),
+    }
+}
+
+fn project_error(e: WorkspaceError) -> Response {
+    let status = match e {
+        WorkspaceError::NoProject(_) => StatusCode::NOT_FOUND,
+        WorkspaceError::Moved | WorkspaceError::Off(..) => StatusCode::CONFLICT,
+        WorkspaceError::Refused(_) => StatusCode::BAD_REQUEST,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    err(status, &workspace::mark_invisible(&e.to_string()))
 }
 
 async fn edit_project(
@@ -821,10 +1029,19 @@ async fn edit_project(
     Path(name): Path<String>,
     Json(body): Json<EditProjectBody>,
 ) -> Response {
-    let what = format!("set project '{name}' to {} at {}", body.base, body.path);
-    change_projects(state, ctx, what, move |projects, tasks| {
+    let settings = body.settings.clone().map(serde_json::Value::Object);
+    let to = settings.map(|s| s.to_string()).or(body.base.clone()).unwrap_or_default();
+    let what = format!("set project '{name}' to {to} at {}", body.path);
+    change_projects(state, ctx, what, move |_, projects, tasks| {
         let at = idle_project(projects, tasks, &name)?;
-        projects[at] = Project { name, path: body.path, base: body.base };
+        let project = &mut projects[at];
+        project.path = body.path;
+        if let Some(settings) = body.settings {
+            project.settings = settings;
+        }
+        if let Some(base) = body.base {
+            project.settings.insert("base".into(), base.into());
+        }
         Ok(())
     })
     .await
@@ -836,7 +1053,7 @@ async fn remove_project(
     Extension(ctx): Extension<AuthContext>,
     Path(name): Path<String>,
 ) -> Response {
-    change_projects(state, ctx, format!("removed project '{name}'"), move |projects, tasks| {
+    change_projects(state, ctx, format!("removed project '{name}'"), move |_, projects, tasks| {
         let at = idle_project(projects, tasks, &name)?;
         projects.remove(at);
         Ok(())
@@ -865,7 +1082,7 @@ async fn change_projects(
     state: AppState,
     ctx: AuthContext,
     what: String,
-    change: impl FnOnce(&mut Vec<Project>, &[Task]) -> Result<(), Refusal> + Send + 'static,
+    change: impl FnOnce(&router::Router, &mut Vec<Project>, &[Task]) -> Result<(), Refusal> + Send + 'static,
 ) -> Response {
     let Some(workspace) = state.inner.workspace.clone() else {
         return err(StatusCode::CONFLICT, "projects are turned off");
@@ -883,7 +1100,7 @@ async fn change_projects(
         let tasks = tasks.map_err(|_| failed("board listing failed"))?;
 
         let mut projects = old.projects.clone();
-        change(&mut projects, &tasks)?;
+        change(&workspace, &mut projects, &tasks)?;
         let text = wyrtloom_config::with_projects(&text, &projects)
             .map_err(|e| refused(e.to_string()))?;
         // First the host, which checks that the repositories can be used.
@@ -1063,6 +1280,25 @@ async fn change_settings(
             (StatusCode::OK, Json(json!({ "done": done }))).into_response()
         }
         Err(e) => settings_error(e),
+    }
+}
+
+/// What each provider has at an address. The server connects to it.
+async fn model_offers(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(body): Json<ModelOffersBody>,
+) -> Response {
+    let Some(settings) = state.inner.settings.clone() else { return no_settings() };
+    // Without the address if it is refused, as it may hold a password.
+    let address = body.address.clone();
+    match tokio::task::spawn_blocking(move || settings.models_at(&body.address)).await {
+        Ok(Ok(offers)) => {
+            audit_change(&state, &ctx, &format!("looked for models at {}", workspace::mark_invisible(&address)));
+            (StatusCode::OK, Json(json!({ "offers": offers }))).into_response()
+        }
+        Ok(Err(e)) => settings_error(e),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "looking failed"),
     }
 }
 

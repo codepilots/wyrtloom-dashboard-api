@@ -130,6 +130,11 @@ Failure → `401` (auth) / `403` (RBAC).
 | POST   | `/api/projects`               | Role: Admin          |
 | PUT    | `/api/projects/:name`         | Role: Admin          |
 | DELETE | `/api/projects/:name`         | Role: Admin          |
+| GET    | `/api/projects/:name/waiting` | Role: Admin          |
+| POST   | `/api/projects/:name/take-over` | Role: Admin        |
+| POST   | `/api/workspace/offers`       | Role: Admin          |
+| POST   | `/api/workspace/look-again`   | Role: Admin          |
+| POST   | `/api/providers/offers`       | Role: Admin          |
 | GET    | `/api/workspace`              | Role: Admin          |
 | POST   | `/api/workspace/enable`       | Role: Admin          |
 | GET    | `/api/config`                 | Role: Admin          |

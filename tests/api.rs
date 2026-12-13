@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 use wyrtloom_clientauth_tofu::TofuClientAuth;
-use wyrtloom_core::settings::{Change, Group, Overview, SettingsError, SettingsStore};
+use wyrtloom_core::settings::{Change, Group, ModelsOffered, Overview, SettingsError, SettingsStore};
 use wyrtloom_core::client_auth::{canonical_request as canonicalize, ClientAuthScheme, EnrollmentRequest};
 use wyrtloom_core::frontend::ReadOnlyLog;
 use wyrtloom_core::logger::{CallLog, CallLogger, CallOutcome, ToolUse};
@@ -26,6 +26,7 @@ use wyrtloom_core::persistence::PersistenceProvider;
 use wyrtloom_core::security::{SecurityModule, SecurityPolicy};
 use wyrtloom_core::users::{NewUser, Role, UserDirectory};
 use wyrtloom_core::check::{Checked, Verdict};
+use wyrtloom_core::router::{Keeper, Router};
 use wyrtloom_core::workspace::{Branch, FileWrite, Project, Workspace};
 use wyrtloom_workspace_git::GitWorkspace;
 
@@ -693,8 +694,10 @@ async fn approving_a_split_and_cancelling_it() {
     assert_eq!(board.next_run().unwrap().unwrap().id, after);
 }
 
+const GIT: &str = "wyrtloom-workspace-git";
+
 /// A repository with one file, and a workspace for it as project "p".
-fn project() -> (tempfile::TempDir, Arc<dyn Workspace>) {
+fn project() -> (tempfile::TempDir, Arc<Router>) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a"), "one\n").unwrap();
     for args in [&["init", "-q", "-b", "main"][..], &["add", "a"], &["commit", "-qm", "c"]] {
@@ -707,9 +710,9 @@ fn project() -> (tempfile::TempDir, Arc<dyn Workspace>) {
             .unwrap();
         assert!(done.success());
     }
-    let project = Project { name: "p".into(), path: dir.path().to_str().unwrap().into(), base: "main".into() };
-    let workspace = Arc::new(GitWorkspace::open(&[project]).unwrap());
-    (dir, workspace)
+    let project = Project { name: "p".into(), path: dir.path().to_str().unwrap().into(), ..Default::default() };
+    let git = Keeper { name: GIT.into(), title: "Git".into(), workspace: Arc::new(GitWorkspace::open(&[]).unwrap()) };
+    (dir, Arc::new(Router::new(vec![git], GIT, &[project])))
 }
 
 #[tokio::test]
@@ -853,7 +856,7 @@ async fn managing_projects() {
     let p = json!({ "name": "p", "path": at(&repo) });
     assert_eq!(call!("POST", "/api/projects", p.clone(), &admin).0, StatusCode::CONFLICT);
     let (_, view) = call!("GET", "/api/workspace", none.clone(), &admin);
-    assert_eq!(view, json!({ "enabled": false, "restart_needed": false, "can_prepare": false, "projects": [] }));
+    assert_eq!(view, json!({ "enabled": false, "offers": false, "restart_needed": false, "can_prepare": false, "projects": [] }));
     assert_eq!(call!("POST", "/api/workspace/enable", none.clone(), &op).0, StatusCode::FORBIDDEN);
     assert_eq!(call!("POST", "/api/workspace/enable", none.clone(), &admin).0, StatusCode::OK);
     let (_, view) = call!("GET", "/api/workspace", none.clone(), &admin);
@@ -964,7 +967,7 @@ impl SettingsStore for OneSetting {
     fn overview(&self) -> Result<Overview, SettingsError> {
         let values = [("enabled".to_string(), self.0.lock().unwrap().clone())].into_iter().collect();
         let group = Group { id: "check".into(), schema: json!({ "type": "object" }), values };
-        Ok(Overview { sections: vec![group], plugins: vec![], publishes: vec![], restart_needed: true })
+        Ok(Overview { sections: vec![group], plugins: vec![], choices: vec![], publishes: vec![], restart_needed: true })
     }
 
     fn change(&self, change: &Change) -> Result<Vec<String>, SettingsError> {
@@ -976,6 +979,14 @@ impl SettingsStore for OneSetting {
         }
         *self.0.lock().unwrap() = values["enabled"].clone();
         Ok(vec!["set [check] enabled to true".into()])
+    }
+
+    fn models_at(&self, address: &str) -> Result<Vec<ModelsOffered>, SettingsError> {
+        if address.contains('@') {
+            return Err(SettingsError::Refused("the address must not hold a password".into()));
+        }
+        let why = Some("did not answer".to_string());
+        Ok(vec![ModelsOffered { provider: "nous".into(), title: "Nous".into(), models: vec![], why }])
     }
 
     fn can_prepare(&self) -> bool {
@@ -1014,7 +1025,14 @@ async fn settings_are_read_by_viewers_and_changed_by_admins() {
     for who in [&op, &viewer] {
         assert_eq!(call!("PATCH", "/api/settings", on(&["Sure?"]), who).0, StatusCode::FORBIDDEN);
         assert_eq!(call!("POST", "/api/projects/p/prepare", none(), who).0, StatusCode::FORBIDDEN);
+        let body = json!({ "address": "http://localhost:1/v1" });
+        assert_eq!(call!("POST", "/api/providers/offers", body, who).0, StatusCode::FORBIDDEN);
     }
+    let look = |address: &str| json!({ "address": address });
+    let (status, seen) = call!("POST", "/api/providers/offers", look("http://localhost:1/v1"), &admin);
+    assert_eq!((status, &seen["offers"][0]["why"]), (StatusCode::OK, &json!("did not answer")));
+    let (status, _) = call!("POST", "/api/providers/offers", look("http://me:s3cret@localhost:1/v1"), &admin);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, asked) = call!("PATCH", "/api/settings", on(&[]), &admin);
     assert_eq!((status, &asked["needs_agreement"]), (StatusCode::CONFLICT, &json!(["Sure?"])));
     let (_, shown) = call!("GET", "/api/settings", none(), &viewer);
@@ -1035,6 +1053,7 @@ async fn settings_are_read_by_viewers_and_changed_by_admins() {
     assert_eq!((status, &ready["result"]), (StatusCode::OK, &json!("p is ready")));
     let log = format!("{:?}", h.security.audit_log_snapshot());
     assert!(log.contains(&format!("human:{admin_id} set [check] enabled to true")), "{log}");
+    assert!(log.contains("looked for models at http://localhost:1/v1") && !log.contains("s3cret"), "{log}");
 }
 
 #[tokio::test]
@@ -1072,4 +1091,127 @@ async fn a_card_is_given_a_provider() {
         h.state.inner.board.transition(id, s, "agent".into(), None).unwrap();
     }
     assert_eq!(status_of(h.router(), put(json!("large"), &op)).await, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_project_is_made_from_an_offer_and_merged_work_is_taken_over() {
+    let mut h = Harness::new();
+    let (repo, _) = project();
+    let dir = tempfile::tempdir().unwrap();
+    let place = |name: &str| dir.path().join(name);
+    for (path, text) in [("notes/a", "one\n"), ("notes/.env", "s3cret\n"), ("plain/a", "x\n")] {
+        std::fs::create_dir_all(place(path).parent().unwrap()).unwrap();
+        std::fs::write(place(path), text).unwrap();
+    }
+    let config = place("wyrtloom.toml");
+    std::fs::write(&config, include_str!("../../wyrtloom/wyrtloom.toml")).unwrap();
+    let settings = json!({ "folders": [place("notes")], "store": place("store") });
+    let files = wyrtloom_workspace_files::FilesWorkspace::new(settings.as_object().unwrap()).unwrap();
+    let keeper = |name: &str, title: &str, workspace: Arc<dyn Workspace>| Keeper { name: name.into(), title: title.into(), workspace };
+    const FILES: &str = "wyrtloom-workspace-files";
+    let router = Router::new(
+        vec![keeper(GIT, "Git", Arc::new(GitWorkspace::open(&[]).unwrap())), keeper(FILES, "Plain", Arc::new(files))],
+        GIT,
+        &[],
+    );
+    let workspace = Arc::new(router);
+    {
+        let inner = Arc::get_mut(&mut h.state.inner).expect("not shared yet");
+        inner.config_path = config.to_str().unwrap().into();
+        inner.workspace = Some(workspace.clone());
+    }
+    let token = |name: &str, role: Role| {
+        h.create_user(name, "pw-for-tests-1", vec![role.clone()]);
+        let user = h.state.inner.users.authenticate(name, "pw-for-tests-1").unwrap();
+        h.mint_token(&user.id, vec![role], state::now_unix() + 600, &format!("n-{name}"))
+    };
+    let (admin, op) = (token("ada", Role::Admin), token("oz", Role::Operator));
+    macro_rules! call {
+        ($method:expr, $path:expr, $body:expr, $who:expr) => {{
+            let body: serde_json::Value = $body;
+            let body = if body.is_null() { vec![] } else { serde_json::to_vec(&body).unwrap() };
+            body_json(h.router(), h.signed_request($method, $path, &body, Some($who))).await
+        }};
+    }
+    let null = || serde_json::Value::Null;
+    for (method, path) in [
+        ("POST", "/api/workspace/offers"),
+        ("POST", "/api/workspace/look-again"),
+        ("GET", "/api/projects/n/waiting"),
+        ("POST", "/api/projects/n/take-over"),
+    ] {
+        assert_eq!(call!(method, path, json!({}), &op).0, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+
+    // The plugin that knows it best comes first.
+    let source = |p: &std::path::Path| p.to_str().unwrap().to_string();
+    let (_, seen) = call!("POST", "/api/workspace/offers", json!({ "source": source(repo.path()) }), &admin);
+    assert_eq!((&seen["offers"][0]["plugin"], &seen["offers"][0]["fit"]), (&json!(GIT), &json!("best")), "{seen}");
+    let (_, seen) = call!("POST", "/api/workspace/offers", json!({ "source": source(&place("notes")) }), &admin);
+    let best = &seen["offers"][0];
+    assert_eq!((&best["plugin"], &best["fit"]), (&json!(FILES), &json!("best")), "{seen}");
+    assert_eq!(best["schema"]["x-order"], json!(["ignore", "keep_days"]));
+
+    for (address, status) in [("https://me:s3cret-pw@example.com/x", StatusCode::BAD_REQUEST), ("https://s3cret-pw@example.com/x", StatusCode::OK)] {
+        assert_eq!(call!("POST", "/api/workspace/offers", json!({ "source": address }), &admin).0, status);
+    }
+
+    let chosen = |name: &str, agreed: &serde_json::Value| {
+        json!({ "name": name, "source": source(&place("notes")), "workspace": FILES, "settings": { "keep_days": 3 }, "agreed": agreed })
+    };
+    assert_eq!(call!("POST", "/api/projects", chosen("n", &json!([])), &admin).0, StatusCode::BAD_REQUEST);
+    // A bad name is refused before anything is made.
+    let (_, git) = call!("POST", "/api/workspace/offers", json!({ "source": source(&place("plain")) }), &admin);
+    let git = git["offers"].as_array().unwrap().iter().find(|o| o["plugin"] == GIT).unwrap().clone();
+    let bad = json!({ "name": "a b", "source": source(&place("plain")), "workspace": GIT, "agreed": git["will"] });
+    assert_eq!(call!("POST", "/api/projects", bad.clone(), &admin).0, StatusCode::BAD_REQUEST);
+    assert!(!place("plain/.git").exists());
+
+    assert_eq!(call!("POST", "/api/projects", chosen("n", &best["will"]), &admin).0, StatusCode::OK);
+    let good = json!({ "name": "g", "source": source(&place("plain")), "workspace": GIT, "agreed": git["will"] });
+    let (status, why) = call!("POST", "/api/projects", good, &admin);
+    assert_eq!(status, StatusCode::OK, "{why}");
+    assert!(place("plain/.git").exists());
+    let saved = wyrtloom_config::load(&config).unwrap().projects;
+    assert_eq!((saved[0].workspace.as_deref(), &saved[0].settings["keep_days"]), (Some(FILES), &json!(3)));
+    let (_, seen) = call!("POST", "/api/workspace/offers", json!({ "source": source(&place("notes")) }), &admin);
+    assert_eq!(seen["offers"][0]["fit"], "no", "it is a project already: {seen}");
+
+    // A card's merged work waits until it is taken over.
+    let branch = Branch { project: "n".into(), card: uuid::Uuid::new_v4(), parent: None };
+    workspace.open(&branch, true).unwrap();
+    workspace.commit(&branch, &[FileWrite { path: "a".into(), content: Some("two\u{202E}\n".into()) }], "").unwrap();
+    let commit = workspace.changes(&branch).unwrap().unwrap().commit;
+    workspace.merge(&branch, &commit, "").unwrap();
+    let (_, view) = call!("GET", "/api/workspace", null(), &admin);
+    assert_eq!((&view["projects"][0]["waiting"], &view["projects"][1]["waiting"]), (&json!(1), &json!(0)), "{view}");
+    assert_eq!((&view["projects"][0]["workspace"], &view["projects"][0]["off"]), (&json!("Plain"), &null()));
+    let (_, waiting) = call!("GET", "/api/projects/n/waiting", null(), &admin);
+    assert!(waiting["changes"]["diff"].as_str().unwrap().contains("+two⟨U+202E⟩"), "{waiting}");
+    let take = |commit: &str| json!({ "commit": commit });
+    assert_eq!(call!("POST", "/api/projects/n/take-over", take(&"0".repeat(64)), &admin).0, StatusCode::CONFLICT);
+    assert_eq!(std::fs::read_to_string(place("notes/a")).unwrap(), "one\n");
+    let shown = waiting["changes"]["commit"].as_str().unwrap().to_string();
+    let (status, taken) = call!("POST", "/api/projects/n/take-over", take(&shown), &admin);
+    assert_eq!((status, taken), (StatusCode::OK, json!({ "done": ["a"], "left": [] })));
+    assert_eq!(std::fs::read_to_string(place("notes/a")).unwrap(), "two\u{202E}\n");
+    assert_eq!(call!("GET", "/api/projects/none/waiting", null(), &admin).0, StatusCode::NOT_FOUND);
+
+    let edit = json!({ "path": source(&place("notes")), "settings": { "keep_days": 9 } });
+    assert_eq!(call!("PUT", "/api/projects/n", edit, &admin).0, StatusCode::OK);
+    assert_eq!(wyrtloom_config::load(&config).unwrap().projects[0].settings["keep_days"], 9);
+
+    // One whose folder goes away is switched off alone, until it is back.
+    std::fs::rename(place("notes"), place("away")).unwrap();
+    assert_eq!(call!("POST", "/api/workspace/look-again", null(), &admin).0, StatusCode::OK);
+    let (_, view) = call!("GET", "/api/workspace", null(), &admin);
+    assert!(view["projects"][0]["off"].as_str().unwrap().contains("folder"), "{view}");
+    assert_eq!((&view["projects"][0]["active"], &view["projects"][1]["active"]), (&json!(false), &json!(true)));
+    assert_eq!(call!("GET", "/api/projects/n/waiting", null(), &admin).0, StatusCode::CONFLICT);
+    std::fs::rename(place("away"), place("notes")).unwrap();
+    call!("POST", "/api/workspace/look-again", null(), &admin);
+    assert_eq!(workspace.projects(), ["n", "g"]);
+    let log = format!("{:?}", h.security.audit_log_snapshot());
+    assert!(!log.contains("s3cret-pw"));
+    assert!(log.contains("looked at") && log.contains("having agreed to") && log.contains("put merged work of project 'n'"));
 }

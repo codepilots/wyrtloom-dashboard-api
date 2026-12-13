@@ -75,6 +75,11 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | POST | `/api/projects` | `Role(Admin)` |
 | PUT | `/api/projects/:name` | `Role(Admin)` |
 | DELETE | `/api/projects/:name` | `Role(Admin)` |
+| GET | `/api/projects/:name/waiting` | `Role(Admin)` |
+| POST | `/api/projects/:name/take-over` | `Role(Admin)` |
+| POST | `/api/workspace/offers` | `Role(Admin)` |
+| POST | `/api/workspace/look-again` | `Role(Admin)` |
+| POST | `/api/providers/offers` | `Role(Admin)` |
 | GET | `/api/workspace` | `Role(Admin)` |
 | POST | `/api/workspace/enable` | `Role(Admin)` |
 | GET | `/api/config` | `Role(Admin)` |
@@ -337,18 +342,62 @@ stops after its current model call.
 Add, edit or remove a project. It applies at once and is saved to `wyrtloom.toml`.
 
 - **Auth:** `Role(Admin)`.
-- **Body:** `{ "name", "path", "base" }` to add (`base` defaults to `main`); `{ "path", "base" }` to edit;
-  none to remove.
+- **Body to add:** `{ "name", "source", "workspace", "settings", "agreed" }`, from one of the [offers](#post-apiworkspaceoffers). `workspace` is its `plugin`, and `agreed` its `will`, word for
+  word. The plugin is asked again, and nothing happens if it would now do something else. The older `{ "name", "path", "base" }` still adds a Git project (`base` defaults to `main`).
+- **Body to edit:** `{ "path", "settings" }`, or the older `{ "path", "base" }`. None to remove.
 - **Success — `200 OK`:** `{ "ok": true }`
 - **Errors:** `400` — the name, path, repository or branch cannot be used, and the message says why;
   `404` — no such project; `409` — the name is taken, a card is using the project, or projects are
   turned off.
 
+### POST `/api/workspace/offers`
+
+What each workspace plugin that is on could do with a folder. Changes nothing, and is recorded in the audit log.
+
+- **Auth:** `Role(Admin)`, as it tells what is on the server.
+- **Body:** `{ "source": "/home/you/code/shop" }`. Addresses are understood, but no plugin takes them yet.
+- **Success — `200 OK`:** `{ "offers": [{ "plugin", "title", "fit", "says", "will", "settings", "schema" }] }`, the best first. `fit` is `best`, `possible` or `no`. Show a person `will`: it is what
+  happens at once if this is chosen. `schema` describes the project's settings as JSON Schema, and `settings` are suggestions for them.
+- **Errors:** `400` — neither a full path nor an address, or a password in it; `409` — projects are turned off.
+
+### POST `/api/workspace/look-again`
+
+Look again whether projects that are switched off can be used, and whether the others still can.
+
+- **Auth:** `Role(Admin)`. No body.
+- **Success — `200 OK`:** `{ "ok": true }`. See `off` in `GET /api/workspace` for the result.
+
+### GET `/api/projects/:name/waiting`
+
+Merged work that is not in the person's own folder yet. Only with plugins that keep work apart from it, as the one for plain folders does.
+
+- **Auth:** `Role(Admin)`.
+- **Success — `200 OK`:** `{ "changes": { "commit", "files", "diff", … } }`, or `null` if nothing waits.
+
+### POST `/api/projects/:name/take-over`
+
+Put that work into the folder. Files that a person changed meanwhile are left alone.
+
+- **Auth:** `Role(Admin)`.
+- **Body:** `{ "commit" }`, from the answer above, so that only what was shown gets there.
+- **Success — `200 OK`:** `{ "done": ["a.txt"], "left": ["b.txt"] }`
+- **Errors:** `409` — more was merged meanwhile, or the project is switched off.
+
+### POST `/api/providers/offers`
+
+Which models the provider plugins find at an address. The server connects to it. Recorded in the audit log.
+
+- **Auth:** `Role(Admin)`.
+- **Body:** `{ "address": "http://localhost:11434" }`
+- **Success — `200 OK`:** `{ "offers": [{ "provider", "title", "models", "why" }] }`. `why` says why there are none. Add one with `add_choices` in `PATCH /api/settings`.
+- **Errors:** `400` — the address cannot be used, or holds a password.
+
 ### GET `/api/workspace`
 
 - **Auth:** `Role(Admin)`, as it shows paths on the server.
 - **Success — `200 OK`:** `{ "enabled", "restart_needed", "can_prepare", "projects": [{ "name", "path", "base",
-  "active", "open_cards", "in_use" }] }`. A project is not `active` if the file was edited since the start.
+  "workspace", "settings", "schema", "off", "waiting", "active", "open_cards", "in_use" }] }`. `off` says why a project cannot be used, and `waiting` counts files to take over. A project is not `active`
+  if it is off, or the file was edited since the start.
 
 ### POST `/api/workspace/enable`
 
