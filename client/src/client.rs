@@ -8,6 +8,7 @@ use wyrtloom_core::frontend::ProviderInfo;
 use wyrtloom_core::kanban::Task;
 use wyrtloom_core::logger::CallLog;
 use wyrtloom_core::router::Offered;
+use wyrtloom_core::skills::{Contents, FoundSkill, SkillChange, SkillDetail, UsedSkill};
 use wyrtloom_core::types::SemVer;
 use wyrtloom_core::workspace::{Changes, TakenOver};
 
@@ -146,6 +147,54 @@ impl<T: Transport> Client<T> {
 
     pub fn choose_provider(&self, id: Uuid, provider: Option<String>) -> Result<()> {
         self.act("PUT", &format!("/api/tasks/{id}/provider"), Some(&ProviderBody { provider }))
+    }
+
+    /// Of what the host has, cards can be given those that are on and have a version in use.
+    pub fn skills(&self) -> Result<Skills> {
+        self.call("GET", "/api/skills", NOTHING)
+    }
+
+    pub fn skill(&self, name: &str) -> Result<SkillDetail> {
+        self.call("GET", &format!("/api/skills/{}", encoded(name)), NOTHING)
+    }
+
+    pub fn skill_files(&self, name: &str, checksum: &str) -> Result<Contents> {
+        let path = format!("/api/skills/{}/versions/{}", encoded(name), encoded(checksum));
+        self.call::<SkillFiles>("GET", &path, NOTHING).map(|f| f.files)
+    }
+
+    /// Needs the role Admin, as does all that follows but choosing.
+    pub fn find_skills(&self) -> Result<Vec<FoundSkill>> {
+        self.call::<FoundSkills>("POST", "/api/skill-folders/look", NOTHING).map(|f| f.found)
+    }
+
+    pub fn take_in_skill(&self, path: &str) -> Result<UsedSkill> {
+        self.call("POST", "/api/skill-folders/take-in", Some(&TakeInSkillBody { path: path.into() }))
+    }
+
+    /// `text` is a whole `SKILL.md`. It then waits for a yes.
+    pub fn write_skill(&self, text: &str) -> Result<UsedSkill> {
+        self.call("POST", "/api/skills", Some(&WriteSkillBody { text: text.into() }))
+    }
+
+    /// Also to go back to an earlier version.
+    pub fn accept_skill(&self, name: &str, checksum: &str, confirmed: bool) -> Result<()> {
+        let body = AcceptSkillBody { checksum: checksum.into(), confirmed };
+        self.act("POST", &format!("/api/skills/{}/accept", encoded(name)), Some(&body))
+    }
+
+    pub fn refuse_skill(&self, name: &str, checksum: &str) -> Result<()> {
+        let body = RefuseSkillBody { checksum: checksum.into() };
+        self.act("POST", &format!("/api/skills/{}/refuse", encoded(name)), Some(&body))
+    }
+
+    pub fn change_skill(&self, name: &str, change: &SkillChange) -> Result<()> {
+        self.act("PATCH", &format!("/api/skills/{}", encoded(name)), Some(change))
+    }
+
+    /// `None` leaves it open. An empty list: no skills.
+    pub fn choose_skills(&self, id: Uuid, skills: Option<Vec<String>>) -> Result<()> {
+        self.act("PUT", &format!("/api/tasks/{id}/skills"), Some(&SkillsBody { skills }))
     }
 
     pub fn project_names(&self) -> Result<Vec<String>> {

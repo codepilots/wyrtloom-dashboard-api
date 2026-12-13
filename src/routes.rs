@@ -29,6 +29,7 @@ use wyrtloom_core::workspace::{self, Branch, MergeError, Project, Source, Worksp
 
 use crate::auth::{enforce, AuthContext, RequiredAuth};
 use crate::session::{self, SessionPayload};
+use crate::skills;
 use crate::state::{now_unix, AppState, SESSION_TTL_SECS};
 
 /// One row of the route table: method, path, required auth, and the bare
@@ -150,6 +151,66 @@ pub fn route_table() -> Vec<RouteSpec> {
             path: "/api/tasks/:id/provider",
             auth: RequiredAuth::Role(Role::Operator),
             handler: put(choose_provider),
+        },
+        RouteSpec {
+            method: "PUT",
+            path: "/api/tasks/:id/skills",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: put(skills::choose),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/skills",
+            auth: RequiredAuth::Role(Role::Viewer),
+            handler: get(skills::list),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/skills",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(skills::write),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/skills/:name",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: get(skills::get),
+        },
+        RouteSpec {
+            method: "PATCH",
+            path: "/api/skills/:name",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: patch(skills::change),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/skills/:name/versions/:checksum",
+            auth: RequiredAuth::Role(Role::Operator),
+            handler: get(skills::contents),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/skills/:name/accept",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(skills::accept),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/skills/:name/refuse",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(skills::refuse),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/skill-folders/look",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(skills::look),
+        },
+        RouteSpec {
+            method: "POST",
+            path: "/api/skill-folders/take-in",
+            auth: RequiredAuth::Role(Role::Admin),
+            handler: post(skills::take_in),
         },
         RouteSpec {
             method: "GET",
@@ -467,6 +528,9 @@ async fn create_task(
     if !offers(&state, &body.provider) {
         return err(StatusCode::BAD_REQUEST, "there is no such provider");
     }
+    if let Err(refused) = skills::may_choose(&state, &body.skills).await {
+        return refused;
+    }
     let new = NewTask {
         title: body.title,
         actor: actor.clone(),
@@ -475,10 +539,14 @@ async fn create_task(
     };
     let board = &state.inner.board;
     let choose = |id| match &body.provider {
-        Some(_) => board.choose_provider(id, actor, body.provider.clone()).map(|()| id),
+        Some(_) => board.choose_provider(id, actor.clone(), body.provider.clone()).map(|()| id),
         None => Ok(id),
     };
-    match board.create(new).and_then(choose) {
+    let give = |id| match &body.skills {
+        Some(_) => board.choose_skills(id, actor.clone(), body.skills.clone()).map(|()| id),
+        None => Ok(id),
+    };
+    match board.create(new).and_then(choose).and_then(give) {
         Ok(id) => (StatusCode::CREATED, Json(json!({ "id": id }))).into_response(),
         Err(KanbanError::InvalidWork(why)) => err(StatusCode::BAD_REQUEST, why),
         Err(_) => err(StatusCode::BAD_REQUEST, "task creation failed"),
@@ -995,7 +1063,7 @@ fn lock_config(state: &AppState) -> std::sync::MutexGuard<'_, ()> {
     state.inner.config_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn audit_change(state: &AppState, ctx: &AuthContext, what: &str) {
+pub(crate) fn audit_change(state: &AppState, ctx: &AuthContext, what: &str) {
     state.inner.security.record_decision(true, format!("{} {what}", actor_of(ctx)));
 }
 
@@ -1305,7 +1373,7 @@ fn parse_states(raw: Option<&str>) -> Result<Option<Vec<TaskState>>, String> {
 }
 
 /// Derive a kanban actor id from the verified user.
-fn actor_of(ctx: &AuthContext) -> String {
+pub(crate) fn actor_of(ctx: &AuthContext) -> String {
     match &ctx.user {
         Some(u) => format!("human:{}", u.id),
         None => "human:unknown".to_string(),
@@ -1318,6 +1386,6 @@ fn mint_nonce() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::state::random_bytes::<16>())
 }
 
-fn err(code: StatusCode, msg: &str) -> Response {
+pub(crate) fn err(code: StatusCode, msg: &str) -> Response {
     (code, Json(json!({ "error": msg }))).into_response()
 }

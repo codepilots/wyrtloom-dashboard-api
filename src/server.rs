@@ -142,6 +142,7 @@ impl Dashboard {
                 clients: self.clients.clone(),
                 board: core.board,
                 workspace: core.workspace,
+                skills: core.skills,
                 recorder: core.recorder,
                 providers: core.providers,
                 settings: core.settings,

@@ -7,4 +7,5 @@ pub mod auth;
 pub mod routes;
 pub mod server;
 pub mod session;
+pub(crate) mod skills;
 pub mod state;

@@ -6,6 +6,7 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
 
 ### Added
 
+- `/api/skills`, `/api/skill-folders` and `PUT /api/tasks/:id/skills`: look after skills, and give them to cards. The contract is now 1.1.0.
 - `wyrtloom-client`, in `client/`: the types of requests and answers, which the server uses too, and a client for programs written in Rust.
 - `GET /api/contract`: which version of the API the server speaks.
 - `POST /api/providers/offers` without an address asks all providers in use. Models have a `price` and `in_plan`.

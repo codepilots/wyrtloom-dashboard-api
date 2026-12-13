@@ -10,6 +10,7 @@ use wyrtloom_core::kanban::{Task, TaskState, Work};
 use wyrtloom_core::logger::CallLog;
 use wyrtloom_core::router::Offered;
 use wyrtloom_core::settings::Values;
+use wyrtloom_core::skills::{Contents, FoundSkill, SkillInfo};
 use wyrtloom_core::types::SemVer;
 use wyrtloom_core::workspace::{Changes, Project};
 
@@ -17,7 +18,7 @@ pub const CONTRACT: &str = "wyrtloom.http";
 
 /// Additions raise the middle number. Anything that breaks a client raises the first.
 pub fn version() -> SemVer {
-    SemVer::new(1, 0, 0)
+    SemVer::new(1, 1, 0)
 }
 
 /// `GET /api/contract`
@@ -58,6 +59,69 @@ pub struct CreateTaskBody {
     /// One of `GET /api/providers`. The usual one if left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// Names from `GET /api/skills`. Left out: nobody has chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+}
+
+/// `PUT /api/tasks/:id/skills`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsBody {
+    /// None in the list: no skills. `null`: nobody has chosen.
+    pub skills: Option<Vec<String>>,
+}
+
+/// `GET /api/skills`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Skills {
+    /// Whether the host keeps skills at all.
+    pub on: bool,
+    pub skills: Vec<SkillInfo>,
+}
+
+/// `GET /api/skills/:name/versions/:checksum`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillFiles {
+    /// By path. `null` for a file that is not text.
+    pub files: Contents,
+}
+
+/// `POST /api/skill-folders/look`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundSkills {
+    pub found: Vec<FoundSkill>,
+}
+
+/// `POST /api/skill-folders/take-in`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeInSkillBody {
+    pub path: String,
+}
+
+/// `POST /api/skills`: the whole `SKILL.md`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteSkillBody {
+    pub text: String,
+}
+
+/// `POST /api/skills/:name/accept`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptSkillBody {
+    pub checksum: String,
+    /// That the person has seen what should be looked at first.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+/// `POST /api/skills/:name/refuse`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefuseSkillBody {
+    pub checksum: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

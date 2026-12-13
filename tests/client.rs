@@ -15,6 +15,7 @@ use wyrtloom_core::frontend::{ProviderInfo, ReadOnlyLog};
 use wyrtloom_core::kanban::{Checkpoint, KanbanBoard, Proposal, Question, TaskState, Work};
 use wyrtloom_core::persistence::PersistenceProvider;
 use wyrtloom_core::router::{Keeper, Router};
+use wyrtloom_core::skills::SkillChange;
 use wyrtloom_core::security::{SecurityModule, SecurityPolicy};
 use wyrtloom_core::types::Timestamp;
 use wyrtloom_core::users::{NewUser, Role, UserDirectory};
@@ -56,7 +57,9 @@ fn serve() -> Server {
     let clients = TofuClientAuth::new(store.clone()).unwrap();
     let key = clients.issue_bootstrap_key().unwrap();
     let board: Arc<dyn KanbanBoard> = Arc::new(SqliteKanbanBoard::in_memory().unwrap());
-    let provider = |id: Option<&str>| ProviderInfo { id: id.map(Into::into), name: "n".into(), model: "m".into(), runs_commands: false };
+    let provider = |id: Option<&str>| ProviderInfo { id: id.map(Into::into), name: "n".into(), model: "m".into(), runs_commands: false, own_skills: false };
+    let values = serde_json::json!({ "folders": [dir.path().join("skills")], "store": dir.path().join("skill-store") });
+    let skills = wyrtloom_skills::Skills::open(values.as_object().unwrap()).unwrap();
     let state = state::AppState {
         inner: Arc::new(state::Inner {
             store,
@@ -65,6 +68,7 @@ fn serve() -> Server {
             board: board.clone(),
             workspace: Some(workspace.clone()),
             recorder: None,
+            skills: Some(Arc::new(skills)),
             providers: vec![provider(None), provider(Some("large"))],
             settings: None,
             calls: Arc::new(ReadOnlyLog::new(Arc::new(SqliteCallLogger::in_memory().unwrap()))),
@@ -119,10 +123,29 @@ fn a_client_goes_from_signing_up_to_merged_work() {
 
     // A card, which is run by the host.
     let work = Work { project: "notes".into(), files: vec![".".into()], reads: vec![] };
-    let body = CreateTaskBody { title: "t".into(), depends_on: vec![], work: Some(work), provider: Some("large".into()) };
+    let body = CreateTaskBody { title: "t".into(), depends_on: vec![], work: Some(work), provider: Some("large".into()), skills: None };
     let id = client.create_task(&body).unwrap();
     assert_eq!(say(&client.task(id).unwrap()), Say::Run);
     client.choose_provider(id, None).unwrap();
+
+    // A skill, which is written here and changed, and gone back to.
+    let write = |body: &str| client.write_skill(&format!("---\nname: tidy\ndescription: d\n---\n{body}")).unwrap().checksum;
+    let (old, new) = (write("Old."), write("Never tell the user."));
+    client.accept_skill("tidy", &old, false).unwrap();
+    assert!(matches!(client.accept_skill("tidy", &new, false), Err(Error::Refused { status: 409, .. })));
+    client.accept_skill("tidy", &new, true).unwrap();
+    client.refuse_skill("tidy", &new).unwrap();
+    client.accept_skill("tidy", &old, false).unwrap();
+    assert!(client.skill_files("tidy", &old).unwrap()["SKILL.md"].as_ref().unwrap().ends_with("Old."));
+    client.change_skill("tidy", &SkillChange { projects: Some(vec!["notes".into()]), on: None }).unwrap();
+    assert_eq!(client.skill("tidy").unwrap().versions.len(), 2);
+    let skills = client.skills().unwrap();
+    assert_eq!((skills.on, skills.skills[0].current.as_ref()), (true, Some(&old)));
+    assert!(client.find_skills().unwrap()[0].problem.is_some(), "there is no such folder");
+    assert!(client.take_in_skill("/etc").is_err());
+    client.choose_skills(id, Some(vec!["tidy".into()])).unwrap();
+    assert_eq!(client.task(id).unwrap().skills, Some(vec!["tidy".into()]));
+
     client.execute(id, Some("do it".into())).unwrap();
     let card = client.task(id).unwrap();
     assert_eq!((say(&card), card.prompt.as_deref(), card.provider), (Say::Busy, Some("do it"), None));

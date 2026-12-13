@@ -72,6 +72,16 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | GET | `/api/tasks/:id/changes` | `Role(Viewer)` |
 | GET | `/api/tasks/:id/calls` | `Role(Operator)` |
 | POST | `/api/tasks/:id/merge` | `Role(Operator)` |
+| PUT | `/api/tasks/:id/skills` | `Role(Operator)` |
+| GET | `/api/skills` | `Role(Viewer)` |
+| POST | `/api/skills` | `Role(Admin)` |
+| GET | `/api/skills/:name` | `Role(Operator)` |
+| PATCH | `/api/skills/:name` | `Role(Admin)` |
+| GET | `/api/skills/:name/versions/:checksum` | `Role(Operator)` |
+| POST | `/api/skills/:name/accept` | `Role(Admin)` |
+| POST | `/api/skills/:name/refuse` | `Role(Admin)` |
+| POST | `/api/skill-folders/look` | `Role(Admin)` |
+| POST | `/api/skill-folders/take-in` | `Role(Admin)` |
 | GET | `/api/projects` | `Role(Viewer)` |
 | POST | `/api/projects` | `Role(Admin)` |
 | PUT | `/api/projects/:name` | `Role(Admin)` |
@@ -402,6 +412,27 @@ Which models the provider plugins find at an address, or without one, what all p
   `{ "input", "output", "more_above" }` in US dollars for a million tokens; requests longer than `more_above` tokens cost more. With `in_plan`, a subscription pays for it. `why` says why there are none. Add one with `add_choices` in `PATCH /api/settings`:
   `{ "id", "provider", "address", "model", "context_tokens", "limit_usd", "then" }`. `then` lists the same model at others, with the same fields but `id` and `then`. `limit_usd` is in whole dollars a month, and needed for each that can cost money if there are several.
 - **Errors:** `400` — the address cannot be used, or holds a password.
+
+### Skills
+
+Advice for agents that cards can be given. **All names, texts and paths in a skill are someone else's: show them as text.** Design: the core's `docs/skills.md`. Every change is recorded in the audit log.
+
+| Request | Body | `200 OK` |
+|---|---|---|
+| GET `/api/skills` | | `{ "on", "skills": [{ "name", "description", "tokens", "needs", "current", "waiting", "on", "projects" }] }`. The outer `on` is false if the host keeps no skills |
+| GET `/api/skills/:name` | | `{ "skill", "versions", "history" }`, newest first |
+| GET `/api/skills/:name/versions/:checksum` | | `{ "files": { "SKILL.md": "…" } }`, with `null` for what is not text, and invisible characters spelt out |
+| POST `/api/skill-folders/look` | | `{ "found": [{ "path", "name", "description", "held", "problem" }] }`, from the folders in the settings |
+| POST `/api/skill-folders/take-in` | `{ "path" }`, as found | `{ "name", "checksum" }`. It then waits for a yes |
+| POST `/api/skills` | `{ "text" }`, a whole `SKILL.md` | the same. The other files stay as in the version in use |
+| POST `/api/skills/:name/accept` | `{ "checksum", "confirmed" }` | Agents get this version from now on. Also to go back to an earlier one |
+| POST `/api/skills/:name/refuse` | `{ "checksum" }` | Agents never get it |
+| PATCH `/api/skills/:name` | `{ "on", "projects" }`, either or both | |
+| PUT `/api/tasks/:id/skills` | `{ "skills": ["a"] }`, `[]` for none, or `null` if nobody has chosen | Also `skills` in `POST /api/tasks`. At most three |
+
+- **`needs`:** `[{ "kind", "which", "stated" }]`. `stated` is false if it was only found in the files.
+- **Errors:** `400` — refused, with the reason. `404` — no such skill or version. `409` — skills are turned off, the card is running, or the version has lines to look at first:
+  these are in `signs`, and `confirmed` says that the person has seen them.
 
 ### GET `/api/workspace`
 

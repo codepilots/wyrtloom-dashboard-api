@@ -24,7 +24,7 @@ for one kind of client: whatever several clients need belongs there, and not in 
 let mut client = Client::new(Http::new("http://127.0.0.1:7878")?, identity);
 client.login(name, password)?;
 client.check_contract()?;
-let card = client.create_task(&CreateTaskBody { title: "Say hello".into(), depends_on: vec![], work: None, provider: None })?;
+let card = client.create_task(&CreateTaskBody { title: "Say hello".into(), depends_on: vec![], work: None, provider: None, skills: None })?;
 client.execute(card, None)?;
 // What a person's next words would do to the card: see `card::say`.
 ```

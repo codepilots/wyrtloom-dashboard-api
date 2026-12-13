@@ -126,6 +126,16 @@ Failure → `401` (auth) / `403` (RBAC).
 | GET    | `/api/tasks/:id/changes`      | Role: Viewer         |
 | GET    | `/api/tasks/:id/calls`        | Role: Operator       |
 | POST   | `/api/tasks/:id/merge`        | Role: Operator       |
+| PUT    | `/api/tasks/:id/skills`       | Role: Operator       |
+| GET    | `/api/skills`                 | Role: Viewer         |
+| POST   | `/api/skills`                 | Role: Admin          |
+| GET    | `/api/skills/:name`           | Role: Operator       |
+| PATCH  | `/api/skills/:name`           | Role: Admin          |
+| GET    | `/api/skills/:name/versions/:checksum` | Role: Operator       |
+| POST   | `/api/skills/:name/accept`    | Role: Admin          |
+| POST   | `/api/skills/:name/refuse`    | Role: Admin          |
+| POST   | `/api/skill-folders/look`     | Role: Admin          |
+| POST   | `/api/skill-folders/take-in`  | Role: Admin          |
 | GET    | `/api/projects`               | Role: Viewer         |
 | POST   | `/api/projects`               | Role: Admin          |
 | PUT    | `/api/projects/:name`         | Role: Admin          |
