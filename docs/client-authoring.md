@@ -16,6 +16,21 @@ The browser SPA's signing code (`wyrtloom-dashboard-web/src/crypto/canonical.ts`
 core `client_auth.rs`, and `wyrtloom-clientauth-tofu`) are the authoritative
 reference; this document tells you how to reproduce them in a new client.
 
+**In Rust, use the library** `wyrtloom-client`, in this repository's `client/` folder. It signs, signs in, and has a method for what clients
+usually do. The server uses the same types, and a test runs the library against a real server. Nothing in it is
+for one kind of client: whatever several clients need belongs there, and not in each of them. `wyrtloom-chat` is the first to use it.
+
+```rust
+let mut client = Client::new(Http::new("http://127.0.0.1:7878")?, identity);
+client.login(name, password)?;
+client.check_contract()?;
+let card = client.create_task(&CreateTaskBody { title: "Say hello".into(), depends_on: vec![], work: None, provider: None })?;
+client.execute(card, None)?;
+// What a person's next words would do to the card: see `card::say`.
+```
+
+Look at a card every two seconds while it works, and rarely otherwise: each request is written to the audit log.
+
 The API runs as a **single instance** (its nonce-replay cache is process-local),
 so point all clients at one endpoint.
 

@@ -9,6 +9,8 @@ wyrtloom-core         = { path = "../wyrtloom/crates/core" }
 # git fallback for wyrtloom-core (path takes precedence when the sibling checkout exists):
 # wyrtloom-core       = { git = "https://github.com/codepilots/wyrtloom", package = "wyrtloom-core" }
 wyrtloom-store-sqlite = { path = "../wyrtloom-store-sqlite" }
+# The types of requests and answers, which clients use too.
+wyrtloom-client       = { path = "client", default-features = false }
 wyrtloom-users        = { path = "../wyrtloom-users" }
 wyrtloom-clientauth-tofu = { path = "../wyrtloom-clientauth-tofu" }
 wyrtloom-config       = { path = "../wyrtloom-config" }
@@ -26,6 +28,7 @@ base64 = "0.22"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
+wyrtloom-client = { path = "client" }
 # The host opens the core's storage; only the tests do so here.
 plugin-kanban-sqlite  = { path = "../wyrtloom/crates/plugin-kanban-sqlite" }
 plugin-logger-sqlite  = { path = "../wyrtloom/crates/plugin-logger-sqlite" }

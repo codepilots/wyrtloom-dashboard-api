@@ -1,0 +1,27 @@
+[package]
+name = "wyrtloom-client"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The contract of the Wyrtloom dashboard API, and a client for programs that use it."
+repository = "https://github.com/codepilots/wyrtloom-dashboard-api"
+
+[features]
+default = ["client"]
+# Without it, only the contract. The server uses it that way.
+client = ["dep:base64", "dep:ed25519-dalek", "dep:rand", "dep:reqwest", "dep:sha2", "dep:url"]
+
+[dependencies]
+wyrtloom-core = { path = "../../wyrtloom/crates/core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+base64 = { version = "0.22", optional = true }
+ed25519-dalek = { version = "2", features = ["rand_core"], optional = true }
+rand = { version = "0.8", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"], optional = true }
+sha2 = { version = "0.10", optional = true }
+url = { version = "2", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

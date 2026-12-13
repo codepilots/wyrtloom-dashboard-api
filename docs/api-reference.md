@@ -58,6 +58,7 @@ A startup assertion (`assert_all_routes_gated`) plus a test guarantee that **onl
 | POST | `/api/enroll` | `PublicBootstrap` (rate-limited) |
 | POST | `/api/login` | `ClientOnly` (rate-limited) |
 | POST | `/api/logout` | `Role(Viewer)` |
+| GET | `/api/contract` | `Role(Viewer)` |
 | GET | `/api/board` | `Role(Viewer)` |
 | GET | `/api/tasks/:id` | `Role(Viewer)` |
 | POST | `/api/tasks` | `Role(Operator)` |
@@ -162,6 +163,14 @@ Revoke the current session. Requires a valid session (any role ≥ Viewer).
 - **Errors:**
   - `401 Unauthorized` — missing/invalid session, or no session present.
   - `500 Internal Server Error` — revocation write failed.
+
+### GET `/api/contract`
+
+Which version of this API the server speaks, so that a client can tell whether they fit.
+
+- **Auth:** `Role(Viewer)`.
+- **Success — `200 OK`:** `{ "contract": "wyrtloom.http", "version": { "major": 1, "minor": 0, "patch": 0 } }`. Additions raise `minor`, anything that
+  breaks a client raises `major`. A server that answers `404` is from before this endpoint, and speaks 1.0.
 
 ### GET `/api/board`
 

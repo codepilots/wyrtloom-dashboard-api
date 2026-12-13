@@ -6,6 +6,8 @@ All notable changes to `wyrtloom-dashboard-api` are documented here.
 
 ### Added
 
+- `wyrtloom-client`, in `client/`: the types of requests and answers, which the server uses too, and a client for programs written in Rust.
+- `GET /api/contract`: which version of the API the server speaks.
 - `POST /api/providers/offers` without an address asks all providers in use. Models have a `price` and `in_plan`.
 - A model choice can have `limit_usd` and `then`.
 - `POST /api/workspace/offers`: what each workspace plugin could do with a folder. `POST /api/projects` takes the chosen offer, and still the old `{ name, path, base }`.

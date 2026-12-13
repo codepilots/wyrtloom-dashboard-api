@@ -16,12 +16,13 @@ use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use wyrtloom_client::contract::*;
 use wyrtloom_core::client_auth::EnrollmentRequest;
 use wyrtloom_core::escalation::HumanResponse;
 use wyrtloom_core::kanban::{
-    BlockReason, BlockedBy, KanbanError, NewTask, Task, TaskQuery, TaskState, Work,
+    BlockReason, BlockedBy, KanbanError, NewTask, Task, TaskQuery, TaskState,
 };
-use wyrtloom_core::settings::{Change, SettingsError, Values};
+use wyrtloom_core::settings::{Change, SettingsError};
 use wyrtloom_core::router;
 use wyrtloom_core::users::Role;
 use wyrtloom_core::workspace::{self, Branch, MergeError, Project, Source, Workspace, WorkspaceError};
@@ -59,6 +60,12 @@ pub fn route_table() -> Vec<RouteSpec> {
             path: "/api/logout",
             auth: RequiredAuth::Role(Role::Viewer),
             handler: post(logout),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/contract",
+            auth: RequiredAuth::Role(Role::Viewer),
+            handler: get(contract),
         },
         RouteSpec {
             method: "GET",
@@ -318,152 +325,6 @@ pub fn build_router(state: AppState, table: Vec<RouteSpec>) -> Router {
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
-pub struct EnrollBody {
-    pub api_key: String,
-    pub client_name: String,
-    pub public_key_b64: String,
-}
-
-#[derive(Deserialize)]
-pub struct LoginBody {
-    pub username: String,
-    pub password: String,
-}
-
-#[derive(Deserialize)]
-pub struct CreateTaskBody {
-    pub title: String,
-    #[serde(default)]
-    pub depends_on: Vec<uuid::Uuid>,
-    /// Project files the task works on, if any.
-    #[serde(default)]
-    pub work: Option<Work>,
-    /// One of `GET /api/providers`. The usual one if left out.
-    #[serde(default)]
-    pub provider: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderBody {
-    /// `null` for the usual one.
-    pub provider: Option<String>,
-}
-
-/// A project's details. Its name is not among them: cards refer to it.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EditProjectBody {
-    pub path: String,
-    /// Replace those it has.
-    pub settings: Option<Values>,
-    /// From pages that only know Git: changes this one setting.
-    pub base: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelOffersBody {
-    /// Left out, every provider that is set up is asked.
-    #[serde(default)]
-    pub address: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OffersBody {
-    /// A folder or an address.
-    pub source: String,
-}
-
-/// A project as chosen from the offers.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChosenProject {
-    pub name: String,
-    pub source: String,
-    pub workspace: String,
-    #[serde(default)]
-    pub settings: Values,
-    /// What the plugin said it will do, word for word.
-    pub agreed: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-pub enum AddProjectBody {
-    Chosen(ChosenProject),
-    /// From pages that know no offers, and from scripts.
-    Plain(Project),
-}
-
-/// Names the version, so that only what was shown gets into the folder.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TakeOverBody {
-    pub commit: String,
-}
-
-/// Names the question, so that only the changes that were shown are merged.
-#[derive(Deserialize)]
-pub struct MergeTaskBody {
-    pub question_id: uuid::Uuid,
-    /// That the person knows what a check found and wants to merge all the same.
-    #[serde(default)]
-    pub confirmed: bool,
-}
-
-#[derive(Deserialize)]
-pub struct TransitionBody {
-    pub to: TaskState,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct BlockBody {
-    pub reason: String,
-}
-
-/// Optional override for the user prompt when running a task. When omitted,
-/// the task's own title is used as the prompt.
-#[derive(Deserialize)]
-pub struct ExecuteTaskBody {
-    #[serde(default)]
-    pub prompt: Option<String>,
-    /// If dependencies are unfinished, run once they are done instead of refusing.
-    #[serde(default)]
-    pub when_ready: bool,
-}
-
-/// A person's answer to a blocked agent. `text` goes with `guide` only.
-#[derive(Deserialize)]
-pub struct AnswerTaskBody {
-    pub question_id: uuid::Uuid,
-    pub action: AnswerAction,
-    #[serde(default)]
-    pub text: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct ContinueTaskBody {
-    /// Guidance for the agent, if there is any.
-    #[serde(default)]
-    pub text: Option<String>,
-}
-
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
-pub enum AnswerAction {
-    Guide,
-    Retry,
-    Skip,
-    Stop,
-    /// Create and run the cards of the plan the question carries.
-    Approve,
-}
-
-#[derive(Deserialize)]
 pub struct BoardParams {
     /// Comma-separated state names, e.g. `Todo,Running`.
     pub states: Option<String>,
@@ -551,6 +412,12 @@ async fn logout(State(state): State<AppState>, Extension(ctx): Extension<AuthCon
     let stamp = state.inner.security.stamp(&payload_bytes);
     state.inner.security.invalidate(stamp);
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+/// Which requests this server understands, for clients of another age.
+async fn contract() -> Response {
+    let body = Contract { contract: CONTRACT.into(), version: version() };
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 async fn board(
